@@ -13,18 +13,20 @@ and has one of two strengths:
 
   decisive    a real person's browser does not produce this; blocks alone
   supporting  unusual, but real people produce it too (office WiFi, VPN,
-              odd hardware, an unsure model); never blocks alone
+              odd hardware); never blocks alone
 
 A session is blocked when there is at least one decisive signal, or when
 supporting signals from two *different* groups agree. IP reputation and request
 rate are deliberately one group: a company VPN trips both at once, and that
 is one fact, not two.
 
-The behaviour model was trained on mouse sessions from 65 people and has never
-seen a touch session, so it is only consulted when there is enough mouse
-movement to judge, and it only blocks alone when it is more certain than it
-ever was about any of those 65 people. Otherwise the verdict is "inconclusive"
-and the customer's server decides (e.g. ask for an email code).
+The behaviour model never takes part in a block, not even together with other
+signals. It was trained on mouse sessions from only 65 people, and the first
+real person to try the public demo scored 99 out of 100 on it, while a bot
+written to get past us scored anywhere from 27 to 100 in 18 runs. When the
+trained model is very sure the verdict is "inconclusive" and the customer's
+server decides (e.g. ask for an email code). Revisit once it has been measured
+on many real people.
 """
 from __future__ import annotations
 
@@ -37,9 +39,9 @@ BLOCK_AT = 50.0
 # contract "risk_score >= 50 <=> block" true after rounding.
 MAX_ALLOWED_SCORE = 49.0
 
-# The model blocks alone at/above this behaviour score. The most bot-like of
-# the 65 training humans scored 83 (out-of-fold probability 0.867).
-BEHAVIOR_ALONE_BLOCK = float(os.getenv("BEHAVIOR_ALONE_BLOCK_SCORE", "85"))
+# From this score of the trained model on, we say "not sure". The most bot-like
+# of the 65 training humans scored 83 (out-of-fold probability 0.867).
+MODEL_UNSURE_AT = 85.0
 # Device evidence at/above this counts as supporting (mild mismatches).
 DEVICE_SUPPORTING = 40.0
 # Fewest mouse-move samples (50 ms apart) before the mouse model is consulted.
@@ -48,7 +50,7 @@ MIN_ACTIVE_SECONDS = 1.5
 
 # What a lone supporting signal may contribute to the reported score.
 _SUPPORTING_CAP = {"device": 45.0, "behaviour": 45.0, "traffic": 35.0, "replay": 40.0}
-_ANOMALY_CAP = 35.0
+_MOVEMENT_CAP = 35.0
 
 VERDICT_HUMAN = "likely_human"
 VERDICT_BOT = "likely_bot"
@@ -67,8 +69,6 @@ _MESSAGES = {
     "browser_mismatch": ("The browser is pretending to be a different browser or system.", "device"),
     "pointer_between_pixels": ("The pointer stops between screen pixels, which a mouse on Windows does not do.", "behaviour"),
     "browser_unusual": ("Some browser details do not fit together.", "device"),
-    "movement_bot_like": ("Mouse and typing patterns closely match known bots.", "behaviour"),
-    "movement_suspicious": ("Mouse and typing patterns look partly automated.", "behaviour"),
     "scripted_input": ("The form was operated by software, not by hand.", "behaviour"),
     "pointer_jumps": ("The pointer reaches buttons without travelling to them.", "behaviour"),
     "instant_keys": ("Keys are released faster than fingers can.", "behaviour"),
@@ -79,6 +79,7 @@ _MESSAGES = {
     "replayed_session": ("This session is a copy of an earlier one.", "replay"),
     "similar_session": ("This session is very similar to an earlier one.", "replay"),
     # Information only: never part of the block decision.
+    "movement_bot_like": ("The movement resembles known bots, which alone proves nothing.", "info"),
     "movement_uncommon": ("The movement is unusual, which alone proves nothing.", "info"),
     "touch_not_judged": ("Touch sessions are not judged by movement.", "info"),
     "keyboard_not_judged": ("Mostly keyboard use, so there was no mouse movement to judge.", "info"),
@@ -207,7 +208,7 @@ def decide(
     one whose input already looks scripted.
 
     `behavior_score` includes the hand-written rules; `model_behavior_score`
-    is the trained model on its own and is what may block without support.
+    is the trained model on its own. Neither can block, see the module docstring.
     """
     if model_behavior_score is None:
         model_behavior_score = behavior_score
@@ -215,6 +216,7 @@ def decide(
     decisive: List[tuple] = []     # (score, code)
     supporting: List[tuple] = []   # (score, code)
     info: List[str] = []
+    unsure = evidence != EVIDENCE_SUFFICIENT
     baseline = 0.0                 # ordinary, unremarkable contribution
 
     for code in hard_signals:
@@ -238,12 +240,13 @@ def decide(
         supporting.append((55.0, "pointer_between_pixels"))
 
     if evidence == EVIDENCE_SUFFICIENT:
-        if model_behavior_score >= BEHAVIOR_ALONE_BLOCK:
-            decisive.append((model_behavior_score, "movement_bot_like"))
-        elif behavior_score >= BLOCK_AT:
-            supporting.append((behavior_score, "movement_suspicious"))
-        else:
-            baseline = max(baseline, behavior_score)
+        if model_behavior_score >= MODEL_UNSURE_AT:
+            unsure = True
+            info.append("movement_bot_like")
+            baseline = max(baseline, _SUPPORTING_CAP["behaviour"])
+        elif max(behavior_score, anomaly_score) >= BLOCK_AT:
+            info.append("movement_uncommon")
+        baseline = max(baseline, min(max(behavior_score, anomaly_score), _MOVEMENT_CAP))
 
         # Two different people never produce the same rich movement vector,
         # but sparse sessions collide all the time - so only judged here.
@@ -251,10 +254,6 @@ def decide(
             decisive.append((95.0, "replayed_session"))
         elif duplicate_score >= BLOCK_AT:
             supporting.append((duplicate_score, "similar_session"))
-
-        if anomaly_score >= BLOCK_AT:
-            info.append("movement_uncommon")
-        baseline = max(baseline, min(anomaly_score, _ANOMALY_CAP))
     else:
         info.append(_EVIDENCE_REASON.get(evidence, "too_little_activity"))
 
@@ -280,8 +279,7 @@ def decide(
     else:
         capped = [min(s, _SUPPORTING_CAP[_MESSAGES[c][1]]) for s, c in supporting]
         risk = min(MAX_ALLOWED_SCORE, max([baseline] + capped))
-        unsure = bool(supporting) or evidence != EVIDENCE_SUFFICIENT
-        verdict = VERDICT_INCONCLUSIVE if unsure else VERDICT_HUMAN
+        verdict = VERDICT_INCONCLUSIVE if unsure or supporting else VERDICT_HUMAN
 
     if not reasons:
         reasons = [_reason("nothing_suspicious", "info")]

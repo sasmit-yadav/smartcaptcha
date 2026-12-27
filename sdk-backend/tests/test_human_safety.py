@@ -75,10 +75,20 @@ def test_unusual_movement_alone_never_blocks():
     assert (d.action, d.verdict) == ("allow", policy.VERDICT_HUMAN)
 
 
-def test_unsure_model_alone_never_blocks():
-    """83 is the most bot-like score any of the 65 training humans got."""
-    d = decide(behavior_score=83)
-    assert (d.action, d.verdict) == ("allow", policy.VERDICT_INCONCLUSIVE)
+def test_first_real_person_on_the_demo_is_called_human():
+    """Typed by hand on 2026-12-27: movement 99 with the rules, trained model below 85."""
+    d = decide(behavior_score=99, model_behavior_score=84)
+    assert (d.action, d.verdict, d.primary_signal) == ("allow", policy.VERDICT_HUMAN, "movement_uncommon")
+
+
+@pytest.mark.parametrize("other", [
+    {}, {"network_score": 60}, {"velocity_score": 100}, {"fingerprint_score": 45}, {"anomaly_score": 100},
+    {"instant_keys": True}, {"off_grid": True},
+])
+def test_movement_score_never_turns_an_allow_into_a_block(other):
+    """A real person can score 99, so movement must not tip the balance either."""
+    assert decide(behavior_score=0, **other).action == "allow"
+    assert decide(behavior_score=100, **other).action == "allow"
 
 
 def test_remote_desktop_without_a_graphics_card_is_not_blocked():
@@ -128,17 +138,14 @@ def test_hard_evidence_blocks_even_without_activity(signal):
     assert (d.action, d.verdict, d.primary_signal) == ("block", policy.VERDICT_BOT, signal)
 
 
-def test_confident_model_blocks_alone():
-    assert decide(behavior_score=90).primary_signal == "movement_bot_like"
-
-
-def test_hand_written_rules_cannot_make_the_model_confident():
-    assert decide(behavior_score=95, model_behavior_score=60).action == "allow"
+def test_very_sure_model_says_not_sure_instead_of_bot():
+    d = decide(behavior_score=90)
+    assert (d.action, d.verdict, d.primary_signal) == ("allow", policy.VERDICT_INCONCLUSIVE, "movement_bot_like")
 
 
 def test_two_different_kinds_of_evidence_block_together():
-    assert decide(behavior_score=60, network_score=60).action == "block"
-    assert decide(behavior_score=60, fingerprint_score=45).action == "block"
+    assert decide(instant_keys=True, network_score=60).action == "block"
+    assert decide(instant_keys=True, fingerprint_score=45).action == "block"
     assert decide(fingerprint_score=45, velocity_score=80, evidence="touch").action == "block"
 
 
@@ -176,7 +183,7 @@ def test_several_fields_filled_in_the_same_second_block_alone():
 def test_pointer_between_pixels_only_ever_supports():
     hit = assess_scripted_input({"grid_moves": 100, "grid_moves_off": 90}, "sufficient")
     assert decide(behavior_score=30, **hit).verdict == policy.VERDICT_INCONCLUSIVE
-    assert decide(behavior_score=60, **hit).action == "allow"  # same group: movement
+    assert decide(**{**hit, "instant_keys": True}).action == "allow"  # same group: behaviour
     assert decide(fingerprint_score=40, **hit).action == "block"
     assert not assess_scripted_input({"grid_moves": 100, "grid_moves_off": 3}, "sufficient")["off_grid"]
 

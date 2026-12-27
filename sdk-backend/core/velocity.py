@@ -122,8 +122,12 @@ def _interarrival_cv(timestamps: deque) -> Optional[float]:
 
 def record_and_score(ip: Optional[str], user_agent: str = "",
                      asn: Optional[str] = None,
-                     fingerprint_hash: Optional[str] = None) -> VelocityResult:
+                     fingerprint_hash: Optional[str] = None,
+                     scope: str = "") -> VelocityResult:
     """Record one request and return the current velocity risk.
+
+    `scope` (the project id) keeps every customer's windows separate, so a
+    busy site never raises the risk of another customer's visitors.
 
     Keys the rolling window by IP, /24 subnet, ASN, and stable fingerprint
     hash (strategy §B.5), and computes requests/min, unique-UA-per-IP, and
@@ -145,9 +149,10 @@ def record_and_score(ip: Optional[str], user_agent: str = "",
     now = time.time()
     cutoff = now - _WINDOW_SECONDS
     subnet = _subnet_of(ip)
+    ip_key = (scope, ip)
 
     with _lock:
-        ip_dq = _ip_hits.setdefault(ip, deque())
+        ip_dq = _ip_hits.setdefault(ip_key, deque())
         ip_dq.append(now)
         _prune(ip_dq, cutoff)
         ip_count = len(ip_dq)
@@ -155,26 +160,26 @@ def record_and_score(ip: Optional[str], user_agent: str = "",
 
         subnet_count = 0
         if subnet:
-            sub_dq = _subnet_hits.setdefault(subnet, deque())
+            sub_dq = _subnet_hits.setdefault((scope, subnet), deque())
             sub_dq.append(now)
             _prune(sub_dq, cutoff)
             subnet_count = len(sub_dq)
 
         asn_count = 0
         if asn:
-            asn_dq = _asn_hits.setdefault(asn, deque())
+            asn_dq = _asn_hits.setdefault((scope, asn), deque())
             asn_dq.append(now)
             _prune(asn_dq, cutoff)
             asn_count = len(asn_dq)
 
         fp_count = 0
         if fingerprint_hash:
-            fp_dq = _fp_hits.setdefault(fingerprint_hash, deque())
+            fp_dq = _fp_hits.setdefault((scope, fingerprint_hash), deque())
             fp_dq.append(now)
             _prune(fp_dq, cutoff)
             fp_count = len(fp_dq)
 
-        ua_map = _ip_uas.setdefault(ip, {})
+        ua_map = _ip_uas.setdefault(ip_key, {})
         if user_agent:
             ua_map[user_agent] = now
         for ua, ts in list(ua_map.items()):

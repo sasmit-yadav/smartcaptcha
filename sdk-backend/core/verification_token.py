@@ -16,9 +16,12 @@ replayed here (or vice versa) even though both come from the same SECRET_KEY.
 import os
 import time
 import uuid
+import base64
 import hashlib
+import json
 from typing import Optional
 
+from cryptography.fernet import Fernet, InvalidToken
 from jose import JWTError, ExpiredSignatureError, jwt
 
 from core.auth import SECRET_KEY
@@ -33,6 +36,22 @@ VERIFY_TOKEN_TTL_SECONDS = int(os.getenv("VERIFY_TOKEN_TTL_SECONDS", "120"))
 # Derived subkey: a leaked/rotated /admin/* signing key never doubles as the
 # siteverify signing key, and vice versa.
 _SIGNING_KEY = hashlib.sha256(f"{SECRET_KEY}|{PURPOSE}".encode()).hexdigest()
+
+
+_DETAILS_CIPHER = Fernet(base64.urlsafe_b64encode(
+    hashlib.sha256(f"{SECRET_KEY}|{PURPOSE}|details".encode()).digest()
+))
+
+
+def read_details(claims: dict) -> dict:
+    """Decrypt the server-only part of a token. Empty for older tokens."""
+    blob = claims.get("enc")
+    if not blob:
+        return {}
+    try:
+        return json.loads(_DETAILS_CIPHER.decrypt(blob.encode()))
+    except (InvalidToken, ValueError):
+        return {}
 
 
 class TokenError(Exception):
@@ -50,7 +69,13 @@ def issue_token(
     action: str,
     hostname: Optional[str],
     site_key_id: str,
+    verdict: Optional[str] = None,
+    mode: str = "enforce",
+    details: Optional[dict] = None,
 ) -> str:
+    """`details` (reasons, per-axis scores) is encrypted, not just signed: the
+    token passes through the visitor's browser, and a bot must not be able to
+    read why it was caught."""
     now = int(time.time())
     claims = {
         "purpose": PURPOSE,
@@ -64,7 +89,11 @@ def issue_token(
         "site_key_id": str(site_key_id) if site_key_id else None,
         "iat": now,
         "exp": now + VERIFY_TOKEN_TTL_SECONDS,
+        "verdict": verdict,
+        "mode": mode,
     }
+    if details:
+        claims["enc"] = _DETAILS_CIPHER.encrypt(json.dumps(details).encode()).decode()
     return jwt.encode(claims, _SIGNING_KEY, algorithm=ALGORITHM, headers={"kid": KID})
 
 

@@ -82,6 +82,7 @@ class APIKeyManager:
                         p.name as project_name,
                         p.owner_id,
                         p.allowed_domains,
+                        p.mode,
                         u.email as owner_email,
                         u.company_name,
                         u.is_admin
@@ -630,7 +631,7 @@ class UserManager:
                 cursor.execute("""
                     INSERT INTO projects (owner_id, name, allowed_domains)
                     VALUES (%s, %s, %s)
-                    RETURNING id, name, owner_id, allowed_domains, created_at
+                    RETURNING id, name, owner_id, allowed_domains, mode, created_at
                 """, (user_id, name, domains))
                 
                 result = cursor.fetchone()
@@ -686,7 +687,7 @@ class UserManager:
                     UPDATE projects
                     SET allowed_domains = %s
                     WHERE id = %s
-                    RETURNING id, name, owner_id, allowed_domains, created_at
+                    RETURNING id, name, owner_id, allowed_domains, mode, created_at
                 """, (domains, project_id))
                 result = cursor.fetchone()
                 conn.commit()
@@ -698,13 +699,31 @@ class UserManager:
             conn.close()
     
     @staticmethod
+    def update_project_mode(project_id: str, mode: str) -> Optional[Dict]:
+        """Switch a project between 'enforce' (block) and 'monitor' (only report)."""
+        if mode not in ('enforce', 'monitor'):
+            raise ValueError("mode must be 'enforce' or 'monitor'")
+        conn = psycopg2.connect(DATABASE_URL)
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute("""
+                    UPDATE projects SET mode = %s WHERE id = %s
+                    RETURNING id, name, owner_id, allowed_domains, mode, created_at
+                """, (mode, project_id))
+                result = cursor.fetchone()
+                conn.commit()
+                return dict(result) if result else None
+        finally:
+            conn.close()
+
+    @staticmethod
     def get_project(project_id: str) -> Optional[Dict]:
         """Look up a project by ID (for ownership checks)."""
         conn = psycopg2.connect(DATABASE_URL)
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute("""
-                    SELECT id, name, owner_id, allowed_domains, created_at
+                    SELECT id, name, owner_id, allowed_domains, mode, created_at
                     FROM projects
                     WHERE id = %s
                 """, (project_id,))
@@ -728,7 +747,7 @@ class UserManager:
         try:
             with conn.cursor(cursor_factory=RealDictCursor) as cursor:
                 cursor.execute("""
-                    SELECT id, name, allowed_domains, created_at
+                    SELECT id, name, allowed_domains, mode, created_at
                     FROM projects
                     WHERE owner_id = %s
                     ORDER BY created_at DESC

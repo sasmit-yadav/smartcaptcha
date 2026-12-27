@@ -10,11 +10,12 @@ Auth model:
 """
 
 import os
-from typing import Optional, List
+from typing import Optional, List, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from models.decision_policy import signal_message
 from api_key_manager import APIKeyManager, UserManager
 from core.auth import (
     CurrentUser,
@@ -76,8 +77,10 @@ class ProjectCreate(BaseModel):
     allowed_domains: Optional[List[str]] = None
 
 
-class ProjectDomainsUpdate(BaseModel):
+class ProjectUpdate(BaseModel):
+    """Only the fields that are sent are changed."""
     allowed_domains: Optional[List[str]] = None
+    mode: Optional[Literal['enforce', 'monitor']] = None
 
 
 class APIKeyCreate(BaseModel):
@@ -607,23 +610,32 @@ async def list_projects(user: CurrentUser = Depends(get_current_user)):
 
 
 @router.patch("/admin/projects/{project_id}")
-async def update_project_domains(
+async def update_project(
     project_id: str,
-    body: ProjectDomainsUpdate,
+    body: ProjectUpdate,
     request: Request,
     background_tasks: BackgroundTasks,
     user: CurrentUser = Depends(get_current_user),
 ):
-    """Update allowed domains for a project the authenticated user owns."""
+    """Update allowed domains and/or the mode of a project the user owns."""
     project = _require_project_owner(project_id, user)
+    change_domains = "allowed_domains" in body.model_fields_set
+    if not change_domains and body.mode is None:
+        raise HTTPException(status_code=400, detail="Nothing to update")
+    updated = None
     try:
-        updated = UserManager.update_project_domains(project_id, body.allowed_domains)
+        if body.mode is not None:
+            updated = UserManager.update_project_mode(project_id, body.mode)
+        if change_domains:
+            updated = UserManager.update_project_domains(project_id, body.allowed_domains)
         if not updated:
             raise HTTPException(status_code=404, detail="Project not found")
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if not change_domains:
+        return {"success": True, "project": updated}
     ua, ip = _client_meta(request)
     profile = UserManager.get_user_by_id(user.user_id) or {}
     background_tasks.add_task(
@@ -636,6 +648,17 @@ async def update_project_domains(
         user_agent=ua,
     )
     return {"success": True, "project": updated}
+
+
+@router.get("/admin/projects/{project_id}/stats")
+async def project_stats(project_id: str, user: CurrentUser = Depends(get_current_user)):
+    """Seven-day summary of what was decided for this project's visitors."""
+    _require_project_owner(project_id, user)
+    from core.database import get_project_stats
+    stats = get_project_stats(project_id)
+    for signal in stats["top_signals"]:
+        signal["message"] = signal_message(signal["code"])
+    return {"success": True, "stats": stats}
 
 
 @router.post("/admin/api-keys")

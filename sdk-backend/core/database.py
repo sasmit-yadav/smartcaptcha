@@ -145,6 +145,21 @@ def init_db():
             cursor.execute("DROP TABLE IF EXISTS projects CASCADE")
             cursor.execute("DROP TABLE IF EXISTS raw_events CASCADE")
         
+        # Accounts. Production got this table from core/migrations/
+        # add_users_table.py; a new database needs it before anything below.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                email VARCHAR(255) UNIQUE NOT NULL,
+                password_hash VARCHAR(255) NOT NULL,
+                full_name VARCHAR(255),
+                company_name VARCHAR(255),
+                is_active BOOLEAN DEFAULT TRUE,
+                is_admin BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT NOW(),
+                updated_at TIMESTAMP DEFAULT NOW()
+            )
+        """)
         # Create projects table (Phase 3.2)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS projects (
@@ -229,16 +244,17 @@ def init_db():
         cursor.execute(
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS google_linked BOOLEAN DEFAULT FALSE"
         )
-        cursor.execute(
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMP"
-        )
-        cursor.execute(
-            """
-            UPDATE users
-            SET email_verified_at = COALESCE(email_verified_at, created_at, NOW())
-            WHERE email_verified_at IS NULL
-            """
-        )
+        # Accounts from before email verification existed count as verified.
+        # Only at the moment the column is added: repeating it on every start
+        # would verify each unconfirmed address whenever the server restarts.
+        cursor.execute("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = current_schema()
+              AND table_name = 'users' AND column_name = 'email_verified_at'
+        """)
+        if cursor.fetchone() is None:
+            cursor.execute("ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMP")
+            cursor.execute("UPDATE users SET email_verified_at = COALESCE(created_at, NOW())")
         # Google-only accounts (no password login) are treated as Google-linked.
         cursor.execute(
             """
@@ -393,6 +409,11 @@ def init_db():
         # Which API key (site key) a predict-logged session came from — lets
         # siteverify's project-binding check trace a session back to its key.
         cursor.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS api_key_id UUID REFERENCES api_keys(id)")
+
+        # Explainable verdicts + monitor mode (2026-12).
+        cursor.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS verdict VARCHAR(16)")
+        cursor.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS primary_signal VARCHAR(40)")
+        cursor.execute("ALTER TABLE projects ADD COLUMN IF NOT EXISTS mode VARCHAR(10) NOT NULL DEFAULT 'enforce'")
 
         # Single-use verification tokens (siteverify). jti PK + ON CONFLICT DO
         # NOTHING at consume time gives replay protection without a lookup
@@ -584,18 +605,24 @@ def insert_session(session_data: dict, project_id: str = None, label: str = None
         release_connection(conn)
 
 
-def insert_session_prediction(session_id: str, project_id: str, device_type: str, user_agent: str, risk_score: float, webdriver_flag: bool, label: str, api_key_id: str = None):
+def insert_session_prediction(session_id: str, project_id: str, device_type: str, user_agent: str, risk_score: float, webdriver_flag: bool, label: str, api_key_id: str = None, verdict: str = None, primary_signal: str = None):
     conn = get_connection()
     try:
         cursor = conn.cursor()
         cursor.execute("""
             INSERT INTO sessions (
-                id, project_id, device_type, user_agent, started_at, webdriver_flag, label, risk_score, api_key_id
-            ) VALUES (%s, %s, %s, %s, NOW(), %s, %s, %s, %s)
+                id, project_id, device_type, user_agent, started_at, webdriver_flag, label, risk_score, api_key_id,
+                verdict, primary_signal
+            ) VALUES (%s, %s, %s, %s, NOW(), %s, %s, %s, %s, %s, %s)
             ON CONFLICT(id) DO UPDATE SET
                 risk_score = EXCLUDED.risk_score,
                 label = EXCLUDED.label,
-                api_key_id = EXCLUDED.api_key_id
+                api_key_id = EXCLUDED.api_key_id,
+                verdict = EXCLUDED.verdict,
+                primary_signal = EXCLUDED.primary_signal
+            -- Session ids come from the browser: never let one project's
+            -- traffic rewrite another project's session.
+            WHERE sessions.project_id IS NULL OR sessions.project_id = EXCLUDED.project_id
         """, (
             session_id,
             project_id,
@@ -605,8 +632,47 @@ def insert_session_prediction(session_id: str, project_id: str, device_type: str
             label,
             risk_score,
             api_key_id,
+            verdict,
+            primary_signal,
         ))
         conn.commit()
+    finally:
+        release_connection(conn)
+
+
+def get_project_stats(project_id: str, days: int = 7) -> dict:
+    """What VeilProof decided for one project's visitors in the last `days`.
+
+    `flagged` counts sessions judged to be bots. In monitor mode those were
+    let through, so this is what switching to enforce would have blocked.
+    """
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT COUNT(*),
+                   COUNT(*) FILTER (WHERE label = 'block'),
+                   COUNT(*) FILTER (WHERE verdict = 'inconclusive')
+            FROM sessions
+            WHERE project_id = %s AND label IN ('allow', 'block')
+              AND created_at >= NOW() - %s * INTERVAL '1 day'
+        """, (project_id, days))
+        checked, flagged, inconclusive = cursor.fetchone()
+        cursor.execute("""
+            SELECT primary_signal, COUNT(*) FROM sessions
+            WHERE project_id = %s AND label = 'block' AND primary_signal IS NOT NULL
+              AND created_at >= NOW() - %s * INTERVAL '1 day'
+            GROUP BY primary_signal ORDER BY COUNT(*) DESC, primary_signal LIMIT 5
+        """, (project_id, days))
+        top = cursor.fetchall()
+        conn.commit()
+        return {
+            "days": days,
+            "checked": checked,
+            "flagged": flagged,
+            "inconclusive": inconclusive,
+            "top_signals": [{"code": code, "count": count} for code, count in top],
+        }
     finally:
         release_connection(conn)
 

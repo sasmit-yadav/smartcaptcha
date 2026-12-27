@@ -67,11 +67,16 @@ _NON_BROWSER_UA_MARKERS = (
 
 _HOSTING_ORG_MARKERS = (
     "amazon", "aws", "google", "microsoft", "azure", "digitalocean",
-    "ovh", "hetzner", "linode", "akamai", "vultr", "cloudflare",
+    "ovh", "hetzner", "linode", "vultr",
     "leaseweb", "contabo", "scaleway", "oracle", "alibaba", "tencent",
     "huawei", "choopa", "m247", "psychz", "colocrossing", "hostinger",
     "hetzner online", "amazon.com", "google cloud", "microsoft corporation",
 )
+
+
+# Networks that mostly carry real people hiding their IP address: Cloudflare
+# WARP and Apple iCloud Private Relay (which exits through all three).
+_PRIVACY_RELAY_ORG_MARKERS = ("cloudflare", "akamai", "fastly")
 
 
 @dataclass
@@ -235,6 +240,10 @@ def evaluate_network(headers: dict, direct_ip: Optional[str] = None) -> NetworkS
         score += bump
         reasons.append("datacenter/hosting source IP or ASN")
 
+    elif any(m in (cf_as_org or asn or "").lower() for m in _PRIVACY_RELAY_ORG_MARKERS):
+        score += 20.0
+        reasons.append("privacy relay or CDN network")
+
     non_browser = any(m in ua for m in _NON_BROWSER_UA_MARKERS)
     if non_browser:
         score += 60.0
@@ -308,24 +317,3 @@ def evaluate_network(headers: dict, direct_ip: Optional[str] = None) -> NetworkS
         cf_tls_version=cf_tls,
         reasons=reasons,
     )
-
-
-def fuse_network_and_velocity(
-    network_score: float,
-    velocity_score: float,
-    *,
-    is_datacenter_ip: bool = False,
-) -> float:
-    """P1.2: fuse per-request network risk with cross-session velocity.
-
-    max() alone is kept as the floor (any axis can block). When traffic is
-    already from hosting ASN/IP *and* velocity is elevated, amplify so farms
-    that drip just under a single threshold still cross 50.
-    """
-    base = max(float(network_score or 0), float(velocity_score or 0))
-    if is_datacenter_ip and velocity_score >= 20:
-        amplified = min(100.0, velocity_score * 1.35 + 15.0)
-        base = max(base, amplified)
-    if network_score >= 40 and velocity_score >= 30:
-        base = max(base, min(100.0, (network_score + velocity_score) / 2 + 15.0))
-    return min(100.0, base)

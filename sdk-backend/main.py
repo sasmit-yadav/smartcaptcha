@@ -62,14 +62,11 @@ app.include_router(super_admin_router)
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    # Log the raw body and validation errors to help debug intermittent 422s
-    try:
-        body = await request.body()
-        body_text = body.decode(errors="replace")
-    except Exception:
-        body_text = "<unreadable>"
-    logger.error("Request validation error on %s %s: %s -- Body: %s",
-                 request.method, request.url.path, exc.errors(), body_text)
+    # Log which field failed, never what was sent: this handler also covers
+    # sign-in and sign-up, so the body can hold passwords.
+    problems = [f"{'.'.join(str(x) for x in e.get('loc', ()))}: {e.get('type')}" for e in exc.errors()]
+    logger.error("Request validation error on %s %s: %s",
+                 request.method, request.url.path, "; ".join(problems))
     return JSONResponse(status_code=422, content={"detail": "Request validation error", "errors": exc.errors()})
 
 

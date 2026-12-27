@@ -16,7 +16,7 @@ import logging
 from fastapi import APIRouter, Request, Header, Depends
 
 from api_key_manager import APIKeyManager
-from core.verification_token import decode_token, TokenError
+from core.verification_token import decode_token, read_details, TokenError
 from core.database import consume_token_jti, maybe_prune_consumed_tokens
 from core.rate_limit import rate_limit
 
@@ -82,10 +82,21 @@ async def siteverify(
     if not consume_token_jti(claims["jti"]):
         return _error("timeout-or-duplicate")
 
+    details = read_details(claims)
+    action = claims.get("action")
     return {
         "success": True,
         "risk_score": claims.get("risk_score"),
-        "action": claims.get("action"),
+        "action": action,
+        "verdict": claims.get("verdict"),
+        "mode": claims.get("mode") or "enforce",
+        "would_block": bool(details.get("would_block", action == "block")),
+        "primary_signal": details.get("primary_signal"),
+        "reasons": [
+            {"code": r.get("code"), "message": r.get("message")}
+            for r in details.get("reasons") or []
+        ],
+        "scores": details.get("scores") or {},
         "hostname": claims.get("hostname"),
         "session_id": claims.get("session_id"),
         "challenge_ts": claims.get("iat"),

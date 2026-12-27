@@ -6,6 +6,7 @@ returns a bot-detection decision. Requires a valid customer API key.
 
 import os
 import json
+import time
 import uuid
 import logging
 from urllib.parse import urlparse
@@ -44,6 +45,21 @@ def _check_allowed_domain(origin: str, allowed_domains) -> bool:
 DEMO_MODE = os.getenv("DEMO_MODE", "0") == "1"
 DEMO_API_KEYS = ["demo-key", "sc_live_xxxxxxxxxxxxx"]
 
+# Projects behind the public "You vs Bot" demo. For these only, the browser is
+# told why it was judged the way it was, and nothing is written to the database.
+# Everyone else gets the reasons from /api/siteverify, on their own server,
+# because explaining a verdict to the browser also explains it to the bot.
+PUBLIC_DEMO_PROJECT_IDS = {
+    p.strip() for p in os.getenv("PUBLIC_DEMO_PROJECT_IDS", "").split(",") if p.strip()
+}
+if DEMO_MODE:
+    PUBLIC_DEMO_PROJECT_IDS.add("demo-project")
+
+# Per-site-key ceilings (per minute). A site key is shared by every visitor of
+# a site, so this has to fit a busy minute, not one person.
+SIGNING_REGISTER_KEY_LIMIT = int(os.getenv("SIGNING_REGISTER_KEY_LIMIT", "600"))
+PREDICT_KEY_LIMIT = int(os.getenv("PREDICT_KEY_LIMIT", "600"))
+
 _detector = None
 
 
@@ -78,7 +94,7 @@ class SigningKeyRegistration(BaseModel):
 
 @router.post(
     "/api/signing/register",
-    dependencies=[Depends(rate_limit("signing_register_ip", limit=60, window_seconds=60))],
+    dependencies=[Depends(rate_limit("signing_register_ip", limit=300, window_seconds=60))],
 )
 async def register_signing_key(
     payload: SigningKeyRegistration,
@@ -101,7 +117,7 @@ async def register_signing_key(
     if not _check_allowed_domain(origin, key_info.get("allowed_domains")):
         raise HTTPException(status_code=403, detail="Origin not allowed for this API key")
 
-    enforce("signing_register_key", key_info["key_id"], limit=30, window_seconds=60)
+    enforce("signing_register_key", key_info["key_id"], limit=SIGNING_REGISTER_KEY_LIMIT, window_seconds=60)
     if request_signing.REQUEST_SIGNING_DISABLED:
         return {"registered": False, "enabled": False}
 
@@ -124,6 +140,8 @@ async def register_signing_key(
         "registered": True,
         "enabled": True,
         "expiresAt": expires_at,
+        # Lets the SDK sign with our time when the visitor's clock is wrong.
+        "serverTime": int(time.time() * 1000),
     }
 
 
@@ -168,7 +186,7 @@ async def predict(
     if key_info.get('key_type') == 'secret':
         raise HTTPException(status_code=403, detail="Secret keys cannot be used with /api/predict — use your site key")
 
-    enforce("predict_key", key_info['key_id'], limit=120, window_seconds=60)
+    enforce("predict_key", key_info['key_id'], limit=PREDICT_KEY_LIMIT, window_seconds=60)
 
     logger.debug("API key verified successfully for project: %s", key_info['project_name'])
 
@@ -256,51 +274,63 @@ async def predict(
         direct_ip = request.client.host if request.client else None
         net = evaluate_network(lower_headers, direct_ip=direct_ip)
 
-        # Cross-session velocity (strategy step 6 / §B.5): rolling counts keyed
-        # by IP, /24, ASN, and a stable client fingerprint hash, plus UA
-        # rotation and inter-arrival regularity. Same un-forgeable network axis
-        # as the per-request signals above — fuse with datacenter amplification.
-        import hashlib
-        from core.network_signals import fuse_network_and_velocity
-        fp_basis = "|".join(str(fingerprint.get(k, '')) for k in
-                            ('user_agent', 'platform', 'has_touch'))
-        fingerprint_hash = hashlib.sha256(fp_basis.encode()).hexdigest()[:16] if fp_basis.strip('|') else None
+        # Cross-session velocity (strategy step 6 / §B.5): request rate per IP
+        # and subnet, counted separately for every project. Two keys are left
+        # out on purpose because they count popularity, not abuse:
+        #   - the ASN, unless it is a hosting provider (a busy Indian site gets
+        #     most of its visitors from two or three mobile carriers);
+        #   - user agent + platform, which thousands of people share.
+        project_id = str(key_info['project_id'])
         vel = record_and_score(
             net.client_ip,
             user_agent=fingerprint.get('user_agent', ''),
-            asn=net.asn,
-            fingerprint_hash=fingerprint_hash,
+            asn=net.asn if net.is_datacenter_ip else None,
+            scope=project_id,
         )
-        network_score = fuse_network_and_velocity(
-            net.network_score,
-            vel.velocity_score,
-            is_datacenter_ip=net.is_datacenter_ip,
-        )
-        # A tripped honeypot is decisive — push the (un-forgeable) network axis
-        # to 100 so the session blocks regardless of how human the behaviour and
-        # fingerprint look.
+
+        # Evidence no real visitor's browser produces.
+        hard_signals = []
         if honeypot_triggered:
-            network_score = 100.0
+            hard_signals.append("honeypot_filled")
+        if net.non_browser_ua:
+            hard_signals.append("non_browser_client")
+        if net.cf_bot_score is not None and net.cf_bot_score <= 1:
+            hard_signals.append("edge_definite_bot")
 
-        # Get prediction from model
-        result = get_detector().predict_session(
-            features, fingerprint_data=fingerprint, network_score=network_score,
+        result = dict(get_detector().predict_session(
+            features, fingerprint_data=fingerprint,
+            network_score=net.network_score, velocity_score=vel.velocity_score,
+            hard_signals=hard_signals,
             project_id=key_info['project_id'], session_id=session_id,
-        )
+        ))
+        details = result.pop('details', None) or {}
 
-        from core.database import insert_session_prediction
-        background_tasks.add_task(
-            insert_session_prediction,
-            session_id=session_id,
-            project_id=key_info['project_id'],
-            device_type=body.get('deviceType', 'desktop' if not body.get('has_touch') else 'mobile'),
-            user_agent=fingerprint.get('user_agent', ''),
-            risk_score=float(result.get('risk_score', 0)),
-            webdriver_flag=fingerprint.get('webdriver_flag', False),
-            label=result.get('action', 'block'),
-            api_key_id=key_info['key_id'],
-        )
-        background_tasks.add_task(APIKeyManager.update_last_used, key_info['key_id'])
+        # Monitor mode: judge every visitor, block nobody. The customer's
+        # server still learns what would have happened, via /api/siteverify.
+        mode = key_info.get('mode') or 'enforce'
+        would_block = result.get('action') == 'block'
+        label = result.get('action', 'block')
+        if mode == 'monitor':
+            result['action'] = 'allow'
+        result['mode'] = mode
+
+        is_public_demo = project_id in PUBLIC_DEMO_PROJECT_IDS
+        if not is_public_demo:
+            from core.database import insert_session_prediction
+            background_tasks.add_task(
+                insert_session_prediction,
+                session_id=session_id,
+                project_id=key_info['project_id'],
+                device_type=body.get('deviceType', 'desktop' if not body.get('has_touch') else 'mobile'),
+                user_agent=fingerprint.get('user_agent', ''),
+                risk_score=float(result.get('risk_score', 0)),
+                webdriver_flag=fingerprint.get('webdriver_flag', False),
+                label=label,
+                api_key_id=key_info['key_id'],
+                verdict=result.get('verdict'),
+                primary_signal=details.get('primary_signal'),
+            )
+            background_tasks.add_task(APIKeyManager.update_last_used, key_info['key_id'])
 
         # Issue a signed, single-use verify token so the customer's *server*
         # can confirm this decision happened via /api/siteverify — the
@@ -313,9 +343,14 @@ async def predict(
             action=result.get('action', 'block'),
             hostname=(urlparse(origin).hostname if origin else None),
             site_key_id=key_info['key_id'],
+            verdict=result.get('verdict'),
+            mode=mode,
+            details={**details, "would_block": would_block},
         )
         # Echo session id so red-team / customers can label & reconcile rows.
         result['session_id'] = session_id
+        if is_public_demo:
+            result['details'] = details
 
         logger.debug("Prediction result: %s", result)
 

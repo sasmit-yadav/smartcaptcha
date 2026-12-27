@@ -1,12 +1,13 @@
 """Inference module for bot detection predictions with Risk Engine integration."""
 import json
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 import joblib
 import pandas as pd
 
 from features.feature_columns import LEGACY_FEATURE_COLUMNS, V2_FEATURE_COLUMNS, V3_FEATURE_COLUMNS, V4_FEATURE_COLUMNS, V5_FEATURE_COLUMNS
+from models import decision_policy
 from models.risk_engine import create_risk_engine, RiskEngine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,7 +281,9 @@ class BotDetector:
                        fingerprint_data: Optional[Dict[str, Any]] = None,
                        network_score: float = 0.0,
                        project_id: Optional[str] = None,
-                       session_id: Optional[str] = None) -> Dict[str, Any]:
+                       session_id: Optional[str] = None,
+                       velocity_score: float = 0.0,
+                       hard_signals: Iterable[str] = ()) -> Dict[str, Any]:
         """
         Predict bot risk for a session, combining the ML model's behavioral
         prediction with rule-based fingerprint signals (see RiskEngine).
@@ -299,9 +302,15 @@ class BotDetector:
             session_id: Optional, excludes self-matches when the same session
                 is scored more than once (e.g. repeated predict calls as more
                 events accumulate).
+            velocity_score: Optional 0-100 request-rate risk (core/velocity).
+            hard_signals: Codes of decisive evidence found by the route, e.g.
+                'honeypot_filled' or 'non_browser_client'.
 
         Returns:
-            Dictionary with the risk_score, action, and component scores.
+            Public fields (action, verdict, risk_score, behavior_score,
+            fingerprint_score, confidence) plus 'details': every axis score,
+            the deciding signal and the reasons. The route decides who may
+            see 'details'.
         """
         feature_df = self._validate_features(features, fingerprint_data)
         features_scaled = self.scaler.transform(feature_df)
@@ -313,6 +322,11 @@ class BotDetector:
         if self.anomaly_forest is not None:
             raw_anomaly_score = float(self.anomaly_forest.decision_function(features_scaled)[0])
 
+        fingerprint_data = fingerprint_data or {}
+        evidence = decision_policy.assess_evidence(features, fingerprint_data)
+        judged = evidence == decision_policy.EVIDENCE_SUFFICIENT
+        scripted = decision_policy.assess_scripted_input(features, evidence)
+
         # Replay-trace detection (strategy doc Part D.2): compare this
         # session's scaled feature vector against recent sessions on the same
         # project. A near-duplicate from a *different* session is the one
@@ -322,9 +336,8 @@ class BotDetector:
         from core.replay_detection import record_and_score as replay_record_and_score
         replay_result = replay_record_and_score(
             project_id, session_id, features_scaled[0].tolist()
-        )
+        ) if judged else None
 
-        fingerprint_data = fingerprint_data or {}
         risk_result = self.risk_engine.evaluate_session(
             ml_probability=bot_probability,
             webdriver_flag=fingerprint_data.get('webdriver_flag', False),
@@ -336,9 +349,14 @@ class BotDetector:
             anomaly_score_zero=self.anomaly_score_zero,
             anomaly_score_block=self.anomaly_score_block,
             network_score=network_score,
-            duplicate_score=replay_result.duplicate_score,
+            duplicate_score=replay_result.duplicate_score if replay_result else 0.0,
             automation_score=float(fingerprint_data.get('automation_score', 0) or 0),
             automation_signals=fingerprint_data.get('automation_signals') or [],
+            model_probability=model_probability,
+            velocity_score=velocity_score,
+            evidence=evidence,
+            hard_signals=hard_signals,
+            input_checks=scripted,
         )
 
         overall_risk = risk_result['overall_risk']
@@ -347,12 +365,28 @@ class BotDetector:
         # confidence interval.
         confidence = round(min(1.0, abs(overall_risk - 50) / 50), 4)
 
+        def rounded(value):
+            return None if value is None else round(value, 2)
+
         return {
             "action": risk_result['decision'],
+            "verdict": risk_result['verdict'],
             "risk_score": int(round(overall_risk)),
-            "behavior_score": round(risk_result['behavior_score'], 2),
-            "fingerprint_score": round(risk_result['fingerprint_score'], 2),
+            "behavior_score": rounded(risk_result['behavior_score']),
+            "fingerprint_score": rounded(risk_result['fingerprint_score']),
             "confidence": confidence,
+            "details": {
+                "evidence": risk_result['evidence'],
+                "primary_signal": risk_result['primary_signal'],
+                "reasons": risk_result['reasons'],
+                "scores": {
+                    "behavior": rounded(risk_result['behavior_score']),
+                    "device": rounded(risk_result['fingerprint_score']),
+                    "anomaly": rounded(risk_result['anomaly_score']),
+                    "traffic": rounded(risk_result['network_score']),
+                    "replay": rounded(risk_result['duplicate_score']),
+                },
+            },
         }
 
     def predict_batch(self, features_list):

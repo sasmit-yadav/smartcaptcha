@@ -8,7 +8,6 @@ sys.path.insert(0, str(BACKEND))
 from core.network_signals import (  # noqa: E402
     evaluate_network,
     extract_client_ip,
-    fuse_network_and_velocity,
 )
 
 
@@ -160,15 +159,3 @@ def test_private_ip_not_datacenter():
     })
     assert not net.is_datacenter_ip
     assert net.network_score == 0.0
-
-
-def test_fuse_amplifies_datacenter_velocity():
-    # Velocity alone below 50; with DC amplify should cross block band.
-    fused = fuse_network_and_velocity(20.0, 40.0, is_datacenter_ip=True)
-    assert fused >= 50.0
-    assert fused > max(20.0, 40.0)
-
-
-def test_fuse_clean_residential_stays_low():
-    assert fuse_network_and_velocity(0.0, 0.0, is_datacenter_ip=False) == 0.0
-    assert fuse_network_and_velocity(0.0, 10.0, is_datacenter_ip=False) == 10.0

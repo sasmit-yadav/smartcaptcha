@@ -1,50 +1,38 @@
 """Risk Engine - combines the ML model's behavioral prediction with rule-based fingerprint signals."""
-from typing import Dict, Optional
-from dataclasses import dataclass
+from typing import Dict, Iterable, Optional
 
+from models import decision_policy
 
-@dataclass
-class RiskScores:
-    """Container for individual risk component scores."""
-    behavior_score: float  # 0-100, from the ML model's bot probability
-    fingerprint_score: float  # 0-100, from rule-based device/automation signals
-    anomaly_score: float  # 0-100, from the human-only IsolationForest (0 if unavailable)
-    network_score: float  # 0-100, from IP/ASN + JA4 network signals (0 if unavailable)
-    duplicate_score: float  # 0-100, replayed-trace detection (0 if unavailable/no match)
-    overall_risk: float  # Combined 0-100 risk score
+# A real browser never puts these in its own user agent.
+_HEADLESS_UA = ('headless', 'phantomjs', 'selenium', 'webdriver')
+
+# Software graphics alone: remote desktops, virtual machines and old laptops
+# without a supported GPU all report it, so it is a hint and not proof.
+_SOFTWARE_GL = 'coherence_webgl_software'
+_SOFTWARE_GL_SCORE = 35.0
+# Client weights of the mild mismatches (sdk/src/core/automation.ts), needed to
+# re-total a report in which software graphics was scored as strong evidence.
+_SOFT_SIGNAL_POINTS = {
+    'coherence_chrome_ua_no_chrome_obj': 25.0,
+    'coherence_chrome_vendor_mismatch': 20.0,
+    'coherence_webgl_missing': 15.0,
+    'coherence_hardware_concurrency': 20.0,
+    'coherence_device_memory': 15.0,
+    'coherence_mobile_ua_no_touch': 25.0,
+    'coherence_zero_outer_viewport': 30.0,
+    'coherence_chrome_no_plugins': 10.0,
+    'coherence_emulated_window': 40.0,
+}
 
 
 class RiskEngine:
     """
-    Multi-factor risk scoring engine.
+    Scores each signal, then hands them to models/decision_policy.py.
 
-    overall_risk = max(behavior_score, fingerprint_score, anomaly_score,
-                        average(behavior_score, fingerprint_score, anomaly_score))
-
-    Using max() instead of a fixed weighted average means any signal can
-    independently justify a block: a behaviorally-obvious bot is blocked even
-    with a clean fingerprint (a fixed 0.4 weight on behavior meant even a
-    100%-confident bot call topped out at a risk of 40, permanently below the
-    50-point block threshold — the model's own verdict could never win on its
-    own). A detected automation fingerprint (e.g. navigator.webdriver) still
-    blocks on its own too. The averaged term still raises risk when signals
-    are moderately elevated together without any single one crossing 50.
-
-    anomaly_score is optional (0 when no anomaly detector is loaded) — it's
-    an orthogonal signal from an IsolationForest trained on human sessions
-    only (strategy doc §B.1/§B.7), catching bot styles the supervised model
-    was never trained to recognise, at the cost of never blocking on its own
-    if the supervised model and fingerprint are both clean and the anomaly
-    detector alone doesn't reach the block anchor.
-
-    duplicate_score (strategy doc Part D.2) is a different kind of signal:
-    it doesn't ask "does this session look human," it asks "have I already
-    seen a behaviorally near-identical session on this project." A replayed
-    recording of a real human reproduces the same features every time it's
-    replayed — no shape-of-motion feature can catch that, since the motion
-    genuinely was human once. Reused/near-duplicate feature vectors across
-    different sessions are the only signal available without a challenge
-    tier. 0 when no prior session was close enough to compare against.
+    The scores say how unusual a session is on each axis; the policy says
+    whether that is enough to block a visitor. They are kept apart on purpose:
+    an axis can be fully lit up (a whole office behind one IP address) without
+    that being evidence against the person in front of the screen.
     """
 
     def calculate_behavior_score(self, ml_probability: float,
@@ -111,18 +99,16 @@ class RiskEngine:
             risk_score = max(risk_score, float(effective_automation))
 
         # Known automation tools in the user agent.
-        suspicious_ua_patterns = ('selenium', 'webdriver', 'headless', 'phantom', 'chromeless', 'automation')
+        suspicious_ua_patterns = ('phantom', 'chromeless', 'automation')
         ua_lower = (user_agent or '').lower()
-        if any(pattern in ua_lower for pattern in suspicious_ua_patterns):
+        if any(pattern in ua_lower for pattern in _HEADLESS_UA):
+            risk_score = max(risk_score, 90.0)
+        elif any(pattern in ua_lower for pattern in suspicious_ua_patterns):
             risk_score += 30.0
 
         # Claims to be mobile but has no touch support.
         if not has_touch and 'mobile' in ua_lower:
             risk_score += 10.0
-
-        # Headless Linux is a common bot-farm signature.
-        if platform and 'linux' in platform.lower() and 'headless' in ua_lower:
-            risk_score += 15.0
 
         # Server-side UA ↔ platform coherence (forgeable but still useful).
         plat = (platform or '').lower()
@@ -131,6 +117,10 @@ class RiskEngine:
                 risk_score = max(risk_score, 55.0)
             if 'mac' in plat and 'windows nt' in ua_lower:
                 risk_score = max(risk_score, 55.0)
+            # A phone user agent on Windows is a spoof, but it is also what a
+            # developer sees in DevTools device mode - supporting only.
+            if plat.startswith('win') and ('android' in ua_lower or 'iphone' in ua_lower):
+                risk_score = max(risk_score, 45.0)
 
         return min(risk_score, 100.0)
 
@@ -155,6 +145,12 @@ class RiskEngine:
         if cdp_only:
             # Industry: CDP leak alone is soft evidence (≤35 < block@50).
             return min(score, 35.0)
+        others = [s for s in decisive if s != _SOFTWARE_GL]
+        if len(others) < len(decisive) and all(s in _SOFT_SIGNAL_POINTS for s in others):
+            total = _SOFTWARE_GL_SCORE + sum(_SOFT_SIGNAL_POINTS[s] for s in set(others))
+            # Same stacking rule the client applies: one or two mild tells
+            # stay soft, three or more together are allowed to block.
+            return min(100.0, total) if len(set(others)) >= 2 and total >= 55 else min(total, 45.0)
         return score
 
     def calculate_anomaly_score(self, raw_anomaly_score: Optional[float],
@@ -178,28 +174,20 @@ class RiskEngine:
         points = (score_zero - raw_anomaly_score) / span * 50.0
         return float(min(max(points, 0.0), 100.0))
 
-    def calculate_overall_risk(self, behavior_score: float, fingerprint_score: float,
-                                anomaly_score: float = 0.0, network_score: float = 0.0,
-                                duplicate_score: float = 0.0) -> RiskScores:
-        # The averaged term uses only the axes that actually carry a signal —
-        # averaging in a 0 from an unavailable axis (no anomaly model, no edge
-        # for network, no prior session close enough to compare) would
-        # artificially depress it and could mask a session where several live
-        # axes are moderately elevated together. max() over the individual
-        # axes is unaffected: any axis can still block on its own.
-        active = [s for s in (behavior_score, fingerprint_score, anomaly_score,
-                              network_score, duplicate_score) if s > 0]
-        combined_average = sum(active) / len(active) if active else 0.0
-        overall_risk = max(behavior_score, fingerprint_score, anomaly_score,
-                           network_score, duplicate_score, combined_average)
-        return RiskScores(
-            behavior_score=behavior_score,
-            fingerprint_score=fingerprint_score,
-            anomaly_score=anomaly_score,
-            network_score=network_score,
-            duplicate_score=duplicate_score,
-            overall_risk=overall_risk,
-        )
+    @staticmethod
+    def device_reason(webdriver_flag: bool, user_agent: str,
+                      automation_signals: Optional[list]) -> str:
+        """Which plain-language reason describes a decisive device score."""
+        signals = [str(s) for s in (automation_signals or [])]
+        if any(s.startswith(('webdriver_', 'global:', 'document:')) for s in signals):
+            return 'automation_tool'
+        if 'input_not_from_device' in signals:
+            return 'input_not_from_device'
+        if any(p in (user_agent or '').lower() for p in _HEADLESS_UA):
+            return 'headless_browser'
+        if any(s.startswith('coherence_') for s in signals):
+            return 'browser_mismatch'
+        return 'automation_tool' if webdriver_flag else 'browser_mismatch'
 
     def evaluate_session(self,
                           ml_probability: float,
@@ -214,23 +202,24 @@ class RiskEngine:
                           network_score: float = 0.0,
                           duplicate_score: float = 0.0,
                           automation_score: float = 0.0,
-                          automation_signals: Optional[list] = None) -> Dict:
-        """Full risk evaluation for a session: component scores + final decision.
+                          automation_signals: Optional[list] = None,
+                          model_probability: Optional[float] = None,
+                          velocity_score: float = 0.0,
+                          evidence: str = decision_policy.EVIDENCE_SUFFICIENT,
+                          hard_signals: Iterable[str] = (),
+                          input_checks: Optional[Dict[str, bool]] = None) -> Dict:
+        """Full risk evaluation for a session: component scores + decision.
 
-        `network_score` (0-100) comes from core/network_signals.evaluate_network
-        (IP/ASN reputation, non-browser UA, and JA4 when an edge forwards it).
-        It defaults to 0 so every existing caller and any deployment without an
-        edge behaves exactly as before — the axis only ever raises risk.
-
-        `duplicate_score` (0-100) comes from core/replay_detection —
-        behavioral feature vector reuse across sessions on the same project
-        (strategy doc Part D.2). Defaults to 0 so callers without it behave
-        exactly as before.
-
-        `automation_score` / `automation_signals` come from client stealth
-        probes. CDP-only signal sets are capped below the block threshold.
+        `ml_probability` includes the hand-written rules; `model_probability`
+        is the trained model alone (defaults to the same value).
+        `evidence` comes from decision_policy.assess_evidence. When it is not
+        'sufficient' the behaviour score is None, because the model was not
+        trained on that kind of session and its number would mean nothing.
+        `input_checks` comes from decision_policy.assess_scripted_input.
         """
         behavior_score = self.calculate_behavior_score(ml_probability, decision_threshold)
+        model_score = behavior_score if model_probability is None else (
+            self.calculate_behavior_score(model_probability, decision_threshold))
         fingerprint_score = self.calculate_fingerprint_score(
             webdriver_flag, user_agent, has_touch, platform,
             automation_score, automation_signals,
@@ -238,83 +227,36 @@ class RiskEngine:
         anomaly_score = self.calculate_anomaly_score(
             raw_anomaly_score, anomaly_score_zero, anomaly_score_block
         )
-        # Stealth gap fix: when fingerprint is clean, amplify the anomaly
-        # axis so IsolationForest can still block novel bot styles the
-        # supervised model was never trained on (Playwright Bezier bots).
-        if fingerprint_score < 10 and anomaly_score > 0:
-            anomaly_score = min(100.0, anomaly_score * 1.75)
-
-        risk_scores = self.calculate_overall_risk(
-            behavior_score, fingerprint_score, anomaly_score, network_score, duplicate_score
+        decision = decision_policy.decide(
+            behavior_score=behavior_score,
+            model_behavior_score=model_score,
+            evidence=evidence,
+            fingerprint_score=fingerprint_score,
+            device_code=self.device_reason(webdriver_flag, user_agent, automation_signals),
+            anomaly_score=anomaly_score,
+            network_score=network_score,
+            velocity_score=velocity_score,
+            duplicate_score=duplicate_score,
+            hard_signals=hard_signals,
+            **(input_checks or {}),
+            devtools_open='cdp_runtime_enable' in (automation_signals or []),
         )
-        decision = self._make_decision(risk_scores.overall_risk)
-
+        judged = evidence == decision_policy.EVIDENCE_SUFFICIENT
         return {
-            'behavior_score': behavior_score,
+            'behavior_score': behavior_score if judged else None,
             'fingerprint_score': fingerprint_score,
-            'anomaly_score': anomaly_score,
-            'network_score': network_score,
-            'duplicate_score': duplicate_score,
-            'overall_risk': risk_scores.overall_risk,
-            'decision': decision,
+            'anomaly_score': anomaly_score if judged else None,
+            'network_score': max(network_score, velocity_score),
+            'duplicate_score': duplicate_score if judged else None,
+            'overall_risk': decision.risk_score,
+            'decision': decision.action,
+            'verdict': decision.verdict,
+            'primary_signal': decision.primary_signal,
+            'reasons': decision.reasons,
+            'evidence': evidence,
         }
-
-    def _make_decision(self, overall_risk: float) -> str:
-        """
-        Binary decision: overall_risk >= 50 -> block, else allow.
-        (No 'challenge' tier — there is no challenge UI/flow implemented
-        anywhere in the product, so the API never returns one.)
-        """
-        return 'block' if overall_risk >= 50 else 'allow'
 
 
 def create_risk_engine() -> RiskEngine:
     """Factory function to create a RiskEngine instance."""
     return RiskEngine()
-
-
-# Example usage and testing
-if __name__ == "__main__":
-    engine = create_risk_engine()
-
-    result1 = engine.evaluate_session(
-        ml_probability=0.1,
-        webdriver_flag=False,
-        user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        has_touch=False,
-        platform='Win32'
-    )
-    print(f"Test 1 (Clear human, default threshold 0.5): {result1}")
-
-    result2 = engine.evaluate_session(
-        ml_probability=0.9,
-        webdriver_flag=True,
-        user_agent='Mozilla/5.0 (windows) selenium webdriver',
-        has_touch=False,
-        platform='Linux x86_64'
-    )
-    print(f"Test 2 (Suspicious bot): {result2}")
-
-    result3 = engine.evaluate_session(
-        ml_probability=0.55,
-        webdriver_flag=False,
-        user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        has_touch=False,
-        platform='Win32'
-    )
-    print(f"Test 3 (Behavior-only block, clean fingerprint, default threshold): {result3}")
-
-    # The bug this file fixes: with a calibrated decision_threshold of 0.24
-    # (typical for this dataset), a probability of 0.34 — the exact score
-    # that bypassed detection in the 2026-07-16 adversarial test — must now
-    # score above 50 instead of the old flat `0.34*100=34`.
-    result4 = engine.evaluate_session(
-        ml_probability=0.34,
-        webdriver_flag=False,
-        user_agent='Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
-        has_touch=False,
-        platform='Win32',
-        decision_threshold=0.24,
-    )
-    print(f"Test 4 (Stealth bot, P=0.34, calibrated threshold 0.24): {result4}")
-    assert result4['decision'] == 'block', "threshold-aware scaling should now block this session"

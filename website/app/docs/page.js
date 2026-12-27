@@ -563,7 +563,8 @@ export default function DocsPage() {
         <P>
           Either one sign that a person&apos;s browser does not produce, such as a browser driven by an
           automation tool, or two unrelated warnings together. A shared Wi-Fi, a VPN, a busy hour, a
-          phone or keyboard-only use never blocks anyone alone.
+          phone or keyboard-only use never blocks anyone alone. The movement score never blocks at all: at
+          most it turns the verdict into <code className="text-primary">inconclusive</code>.
         </P>
         <P>
           The reasons are only sent to your server, never to the browser, because explaining a block to

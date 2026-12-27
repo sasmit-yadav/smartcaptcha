@@ -50,7 +50,8 @@ export default function BotResults() {
         </p>
         <p>
           <strong className="text-ink">What never blocks someone alone.</strong> A shared office Wi-Fi,
-          a VPN, a busy hour on your site, a phone or a keyboard instead of a mouse.
+          a VPN, a busy hour on your site, unusual mouse movement, a phone or a keyboard instead of a
+          mouse.
         </p>
       </div>
     </section>

@@ -2,19 +2,16 @@
 
 import {
   ArrowRight,
-  Bot,
   BrainCircuit,
   ChevronRight,
   Code2,
   Fingerprint,
-  Gauge,
   ShieldCheck,
-  Sparkles,
   Workflow,
-  Zap,
 } from 'lucide-react';
 import SiteNav from '../components/chrome/SiteNav';
 import SiteSearch from '../components/chrome/SiteSearch';
+import { BOTS, formatDate } from '../components/demo/bots';
 
 const DETECTION_ROWS = [
   { icon: Fingerprint, title: 'Behavioral Intelligence', meta: 'Silent verification', tags: ['invisible', 'real-time'], href: '/docs#security' },
@@ -43,13 +40,13 @@ export default function LandingPage() {
           Tired of making real people prove they're human? VeilProof does it for you — silently,
           invisibly, in the background. No puzzles. No &quot;click the traffic lights.&quot; No
           annoyed users bouncing off your signup page.
-          <strong>Just clean, bot-free traffic — without anyone ever knowing it's there.</strong>
+          <strong>And when it isn&apos;t sure, it tells you, instead of blocking a customer.</strong>
         </p>
 
         <SiteSearch variant="hero" placeholder="Search docs, SDKs, integrations..." />
 
         <div className="vp-quick-links">
-          <span>Popular:</span>
+          <a href="/demo">Test yourself against a bot</a>
           <a href="/docs#start">Quick start</a>
           <a href="/docs#client">React SDK</a>
           <a href="/docs#api">API reference</a>
@@ -68,22 +65,24 @@ export default function LandingPage() {
           <span className="vp-float-dot dot-three" />
         </div>
         <div className="vp-showcase-copy">
-          <span className="vp-kicker"><Sparkles size={14} /> Introducing VeilProof Intelligence</span>
-          <h2>Security that thinks<br />at human speed.</h2>
-          <p>Analyze thousands of behavioral signals, stop sophisticated bots, and let trusted visitors pass—without a single puzzle.</p>
-          <a href="/docs#security">Explore the platform <ArrowRight /></a>
+          <h2>See it judge you, then a bot.</h2>
+          <p>
+            VeilProof looks at how the pointer moves, how keys are pressed and whether a script is
+            driving the browser. A shared Wi-Fi, a VPN or a phone is never enough to block someone.
+          </p>
+          <a href="/demo">Try the live demo <ArrowRight /></a>
         </div>
-        <div className="vp-score-card">
-          <div className="vp-score-head"><span>Live risk analysis</span><span className="vp-live"><i /> LIVE</span></div>
-          <div className="vp-score-value">08<span>/100</span></div>
-          <div className="vp-score-bar"><i /></div>
-          <div className="vp-score-result"><ShieldCheck /> Human session verified</div>
-          <div className="vp-signal-grid">
-            <span><Gauge /> 42ms</span>
-            <span><Zap /> Passive</span>
-            <span><Bot /> Blocked</span>
-          </div>
-        </div>
+        {BOTS.length > 0 && (
+          <a href="/demo#results" className="vp-score-card">
+            <span className="vp-score-head"><span>Our last bot test</span><span>{formatDate(BOTS[0].date)}</span></span>
+            {BOTS.map((bot) => (
+              <span className="vp-test-row" key={bot.id}>
+                <span>{bot.name}</span>
+                <span>{bot.blocked} of {bot.runs} blocked</span>
+              </span>
+            ))}
+          </a>
+        )}
       </section>
 
       <section className="vp-catalog" id="platform">

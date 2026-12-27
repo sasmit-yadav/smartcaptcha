@@ -17,6 +17,8 @@ import {
   siteverifyJavaSnippet, siteverifyRubySnippet, siteverifyGoSnippet, siteverifyCsharpSnippet,
   siteverifySuccessResponse, siteverifyBlockedResponse, siteverifyErrorResponse,
   predictAllowResponse, predictBlockResponse, CDN_URL, API_HOST,
+  SDK_VERSION,
+  verdictSnippet,
 } from '../../components/docs/docSnippets';
 
 const NAV = [
@@ -335,6 +337,7 @@ export default function DocsPage() {
                 ['data-endpoint', 'No', `API host. Default is already ${API_HOST}`],
                 ['data-debug', 'No', 'Set "true" while integrating; remove in production'],
                 ['data-token-field', 'No', 'Hidden form field name. Default: veilproof-token'],
+                ['data-telemetry', 'No', 'SDK 1.2+: "off" sends only the measurements needed for the decision, never raw events'],
                 ['async / defer', 'Recommended', 'Load without blocking page render'],
               ].map(([a, r, m]) => (
                 <tr key={a} className="border-t border-hairline">
@@ -420,7 +423,12 @@ export default function DocsPage() {
               {[
                 ['success', 'Must be true. False → missing/invalid/expired/replayed token.'],
                 ['action', '"allow" or "block". Reject on "block".'],
-                ['risk_score', '0–100. Optional finer control; ≥ 50 usually means block.'],
+                ['verdict', '"likely_human", "likely_bot" or "inconclusive" (not enough to tell). See below.'],
+                ['risk_score', '0–100. 50 and above always means a bot was detected.'],
+                ['reasons', 'Up to four reasons in plain words, strongest first. Only your server gets these.'],
+                ['primary_signal', 'Code of the reason that decided it. Stable, so you can count it.'],
+                ['mode, would_block', 'In watch-only mode, action is always "allow" and would_block says what enforcing would have done.'],
+                ['scores', 'Risk per area, 0–100. null means that area was not judged, for example movement on a phone.'],
                 ['hostname', 'Host the SDK reported — useful for domain audits.'],
                 ['session_id', 'Debug / support correlation id.'],
                 ['error-codes', 'Present when success is false (see Troubleshooting).'],
@@ -434,6 +442,23 @@ export default function DocsPage() {
           </table>
         </div>
 
+        <H3>When we are not sure</H3>
+        <P>
+          Phones, keyboard-only visitors and very short visits often give too little to judge. Those
+          visitors are never blocked for it: they get <code className="text-primary">verdict: &quot;inconclusive&quot;</code>{' '}
+          and you decide. For a contact form, let them through. For a sign-up or a payment, ask for
+          one more step.
+        </P>
+        <CodeBlock language="javascript" code={verdictSnippet()} />
+
+        <H3>Going live without surprises</H3>
+        <P>
+          In the dashboard, set the project to <strong className="text-ink">Watch only</strong> first.
+          Every visitor is let in, and after a few days you can see how many would have been blocked and
+          why. Switch to <strong className="text-ink">Block bots</strong> when the numbers look right.
+          No code change is needed.
+        </P>
+
         <H3>Token lifetime</H3>
         <P>
           Tokens are <strong className="text-ink">single-use</strong> and expire in{' '}
@@ -443,8 +468,9 @@ export default function DocsPage() {
 
         <Callout variant="warn">
           <strong>Fail-open vs fail-closed:</strong> if <code>/api/siteverify</code> is unreachable,
-          choose deliberately — fail-open (better UX) or fail-closed (safer). Document the choice
-          for your team.
+          choose deliberately — fail-open (better UX) or fail-closed (safer). The same goes for a
+          missing token: if the SDK could not reach us, <code>getToken()</code> gives{' '}
+          <code>token: null</code> and <code>error</code>, not a bot verdict.
         </Callout>
       </Section>
     ),
@@ -496,8 +522,9 @@ export default function DocsPage() {
               <tbody className="text-mute">
                 {[
                   ['action', '"allow" or "block" — enforce this after siteverify.'],
+                  ['verdict', '"likely_human", "likely_bot" or "inconclusive". The SDK adds "unavailable" when the check itself failed.'],
                   ['risk_score', 'Overall risk 0–100. Higher means higher risk.'],
-                  ['behavior_score', 'Behavioral risk component (0–100).'],
+                  ['behavior_score', 'Behavioral risk component (0–100), or null when there was not enough movement to judge.'],
                   ['fingerprint_score', 'Environment / automation risk component (0–100).'],
                   ['confidence', 'How decisive the verdict is for this visit.'],
                   ['verification_token', 'Short-lived, single-use token for /api/siteverify.'],
@@ -529,7 +556,20 @@ export default function DocsPage() {
           In the dashboard, open your project and use the <strong className="text-ink">Allowed domains</strong> box.
           Enter hostnames separated by commas, for example{' '}
           <code className="text-primary">example.com, www.example.com, localhost</code>.
-          Leave empty to allow any domain while testing. Subdomains of a listed host are included automatically.
+          If it is empty, no website can use the site key, so add <code className="text-primary">localhost</code>{' '}
+          while testing. Subdomains of a listed host are included automatically.
+        </P>
+        <H3>What can get someone blocked</H3>
+        <P>
+          Either one sign that a person&apos;s browser does not produce, such as a browser driven by an
+          automation tool, or two unrelated warnings together. A shared Wi-Fi, a VPN, a busy hour, a
+          phone or keyboard-only use never blocks anyone alone.
+        </P>
+        <P>
+          The reasons are only sent to your server, never to the browser, because explaining a block to
+          the visitor also explains it to the bot. No detector catches everything: someone who studies
+          these checks and writes a bot for them can still get through, so keep your own limits on
+          sign-ups and payments.
         </P>
         <H3>Tokens</H3>
         <P>Single-use, 120s TTL. Do not store beyond the verify call.</P>
@@ -543,7 +583,7 @@ export default function DocsPage() {
       <Section title="SDK Reference">
         <P>
           Package: <a className="text-primary underline" href="https://www.npmjs.com/package/veilproof" target="_blank" rel="noreferrer">veilproof on npm</a>.
-          Pin <code className="text-primary">1.1.10</code> (or newer) in production.
+          Pin a version (now <code className="text-primary">{SDK_VERSION}</code>) in production.
         </P>
         <div className="overflow-x-auto card">
           <table className="w-full text-sm">

@@ -18,6 +18,7 @@ export default function SiteNav({ active, user, onLogout, onUserUpdate, apiFetch
     setHasSession(!!localStorage.getItem('veilproof_token'));
   }, [user]);
   const links = [
+    { label: 'Live demo', href: '/demo' },
     { label: 'Features', href: '/#features' },
     { label: 'Platform', href: '/#platform' },
     { label: 'Developers', href: '/docs#client' },

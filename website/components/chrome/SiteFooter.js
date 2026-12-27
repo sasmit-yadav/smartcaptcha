@@ -2,6 +2,7 @@
 
 const COLUMNS = [
   { title: 'Product', links: [
+    { label: 'Live demo', href: '/demo' },
     { label: 'Features', href: '/#features' },
     { label: 'How it works', href: '/#platform' },
     { label: 'Documentation', href: '/docs#start' },

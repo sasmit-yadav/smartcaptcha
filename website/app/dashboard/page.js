@@ -13,6 +13,7 @@ import {
 import CodeBlock from '../../components/docs/CodeBlock';
 import SiteNav from '../../components/chrome/SiteNav';
 import AuthPanel from '../../components/dashboard/AuthPanel';
+import ProtectionPanel from '../../components/dashboard/ProtectionPanel';
 import { normalizeAccountProfile } from '../../components/dashboard/accountProfile';
 import { scriptTagSnippet, siteverifyCurlSnippet } from '../../components/docs/docSnippets';
 
@@ -55,6 +56,7 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
+  const currentProject = projects.find((p) => p.id === selectedProject);
 
   const persistSession = (data) => {
     const profile = normalizeAccountProfile(data.user);
@@ -530,6 +532,13 @@ export default function Dashboard() {
               </span>
             </div>
           </div>
+        )}
+
+        {currentProject && (
+          <ProtectionPanel
+            project={currentProject}
+            onUpdated={(updated) => setProjects((prev) => prev.map((p) => (p.id === updated.id ? { ...p, ...updated } : p)))}
+          />
         )}
 
         {/* Generated Key Pair Panel */}

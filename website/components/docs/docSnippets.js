@@ -6,7 +6,9 @@
 // (hyphen). JSON APIs usually rename it on the way to your server — but
 // when you read a normal form POST, use "veilproof-token".
 
-export const CDN_URL = 'https://cdn.jsdelivr.net/npm/veilproof@1.1.10/dist/veilproof.min.js';
+// Change this only after that version is on npm: every snippet uses it.
+export const SDK_VERSION = '1.1.10';
+export const CDN_URL = `https://cdn.jsdelivr.net/npm/veilproof@${SDK_VERSION}/dist/veilproof.min.js`;
 export const API_HOST = 'https://api.veilproof.tech';
 
 /** Secret key expression for snippets: real key (dashboard) or env placeholder (docs). */
@@ -140,7 +142,7 @@ export const programmaticHtmlSnippet = (siteKey) => `<!-- Load SDK (same as abov
   });
 </script>`;
 
-export const npmInstallSnippet = () => `npm install veilproof@1.1.10`;
+export const npmInstallSnippet = () => `npm install veilproof@${SDK_VERSION}`;
 
 export const npmInitSnippet = (siteKey) => `import VeilProof from 'veilproof';
 
@@ -439,21 +441,50 @@ if (!result["success"].GetBoolean() || result["action"].GetString() == "block")
 
 export const siteverifySuccessResponse = `{
   "success": true,
-  "risk_score": 12,
   "action": "allow",
+  "verdict": "likely_human",
+  "risk_score": 12,
+  "mode": "enforce",
+  "would_block": false,
+  "primary_signal": "nothing_suspicious",
+  "reasons": [
+    { "code": "nothing_suspicious", "message": "Nothing pointed to automation." }
+  ],
+  "scores": { "behavior": 12, "device": 0, "anomaly": 8, "traffic": 0, "replay": 0 },
   "hostname": "example.com",
-  "session_id": "b1e1...",
-  "challenge_ts": 1752480000
+  "session_id": "…",
+  "challenge_ts": 1752300000
 }`;
 
 export const siteverifyBlockedResponse = `{
   "success": true,
-  "risk_score": 97,
   "action": "block",
+  "verdict": "likely_bot",
+  "risk_score": 92,
+  "mode": "enforce",
+  "would_block": true,
+  "primary_signal": "fields_filled_at_once",
+  "reasons": [
+    {
+      "code": "fields_filled_at_once",
+      "message": "Several form fields were filled within the same second, without typing."
+    }
+  ],
+  "scores": { "behavior": null, "device": 0, "anomaly": null, "traffic": 0, "replay": null },
   "hostname": "example.com",
-  "session_id": "a92f...",
-  "challenge_ts": 1752480000
+  "session_id": "…",
+  "challenge_ts": 1752300000
 }`;
+
+export const verdictSnippet = () => `if (!result.success || result.action === 'block') {
+  return res.status(403).send('Verification failed');
+}
+if (result.verdict === 'inconclusive') {
+  // Not blocked, but we could not tell. For a sign-up or a payment,
+  // ask for one more step instead of turning the visitor away.
+  return sendEmailCode(user);
+}
+// likely_human: carry on`;
 
 export const siteverifyErrorResponse = `{
   "success": false,
@@ -462,6 +493,7 @@ export const siteverifyErrorResponse = `{
 
 export const predictAllowResponse = `{
   "action": "allow",
+  "verdict": "likely_human",
   "risk_score": 10,
   "behavior_score": 26,
   "fingerprint_score": 0,
@@ -471,6 +503,7 @@ export const predictAllowResponse = `{
 
 export const predictBlockResponse = `{
   "action": "block",
+  "verdict": "likely_bot",
   "risk_score": 97,
   "behavior_score": 92,
   "fingerprint_score": 100,

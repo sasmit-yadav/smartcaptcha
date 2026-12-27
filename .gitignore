@@ -224,3 +224,11 @@ docs/.doctrees/
 !website/package-lock.json
 !admin-dashboard/package.json
 !admin-dashboard/package-lock.json
+
+# Working notes stay on this computer
+ml-train/ml/VERSIONS.md
+ml-train/ml/models/artifacts/README.md
+sdk-backend/models/artifacts/README.md
+admin-dashboard/AGENTS.md
+admin-dashboard/CLAUDE.md
+tools/cloudflare/README.md

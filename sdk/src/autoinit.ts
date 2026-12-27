@@ -35,6 +35,7 @@ function wireFormInterception(host: AutoInitHost, tokenField: string, debug: boo
     const form = formEl as HTMLFormElement;
     const fieldName = form.dataset.tokenField || tokenField;
     let submitting = false;
+    let checking = false;
 
     // Honeypot (strategy step 7): add a hidden trap field invisible to humans.
     // Its filled-state is read by getDecision() and sent as honeypot_triggered.
@@ -43,8 +44,21 @@ function wireFormInterception(host: AutoInitHost, tokenField: string, debug: boo
     form.addEventListener('submit', (event) => {
       if (submitting) return; // second, programmatic submit() call below
       event.preventDefault();
+      if (checking) return; // impatient second click while the check runs
+      checking = true;
+
+      // form.submit() below drops the pressed button's name/value; keep them.
+      const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
+      if (button?.name) {
+        const copy = document.createElement('input');
+        copy.type = 'hidden';
+        copy.name = button.name;
+        copy.value = button.value;
+        form.appendChild(copy);
+      }
 
       host.getToken((result) => {
+        checking = false;
         if (debug) console.log('[VeilProof] Form token result:', result);
 
         // Fail open: if token acquisition errors out, submit anyway rather
@@ -80,6 +94,7 @@ export function runAutoInit(host: AutoInitHost): void {
     apiKey: siteKey,
     endpoint,
     debug,
+    disableTelemetry: script.dataset.telemetry === 'off',
     source: 'script-tag',
   });
 

@@ -2,23 +2,24 @@
 
 Behavioral telemetry SDK for invisible bot detection and fraud prevention.
 
-**Current package / CDN target: `1.1.10`.** Binary allow/block only (no
-challenge). Production API: `https://api.veilproof.tech` — strict signing,
-stealth + stacked coherence + **computer-use kinematics**, CF Worker ASN.
+**Current version: `1.2.0`.** Every visitor gets `allow` or `block`, plus a
+`verdict` that says so honestly when there was not enough to judge. There is no
+puzzle. API: `https://api.veilproof.tech`.
 
 ## Installation
 
 ### Script tag — zero JS (any HTML site: WordPress, Django templates, Rails views, ...)
 
 ```html
-<script src="https://cdn.jsdelivr.net/npm/veilproof@1.1.10/dist/veilproof.min.js"
+<script src="https://cdn.jsdelivr.net/npm/veilproof@1.2.0/dist/veilproof.min.js"
         data-site-key="vp_site_..."
         async defer></script>
 ```
 
 That's it — the SDK auto-initializes from the `data-site-key` attribute. Add
-`data-debug="true"` for console logging, or `data-endpoint="..."` to override
-the API host.
+`data-debug="true"` for console logging, `data-endpoint="..."` to override
+the API host, or `data-telemetry="off"` to send only the measurements needed for
+the decision and never raw events.
 
 For a classic HTML `<form>` that posts to your server, add `data-veilproof`
 and the SDK injects a hidden `veilproof-token` field before the real submit:
@@ -86,8 +87,22 @@ curl -X POST https://api.veilproof.tech/api/siteverify \
 ```
 
 ```json
-{ "success": true, "risk_score": 12, "action": "allow", "hostname": "example.com" }
+{
+  "success": true,
+  "action": "allow",
+  "verdict": "likely_human",
+  "risk_score": 12,
+  "mode": "enforce",
+  "would_block": false,
+  "reasons": [{ "code": "nothing_suspicious", "message": "Nothing pointed to automation." }],
+  "hostname": "example.com"
+}
 ```
+
+Reject when `success` is false or `action` is `block`. When `verdict` is
+`inconclusive` (common on phones and for keyboard-only visitors), the visitor is
+not blocked and you decide, for example by asking for an email code. `reasons`
+are only ever sent to your server, not to the browser.
 
 Tokens are single-use and expire after 120 seconds. On failure, the response
 is still HTTP 200 with `{"success": false, "error-codes": [...]}` — check
@@ -103,7 +118,8 @@ Initialize the SDK with your configuration.
 - `config.apiKey` (string, required) - Your **site key** (`vp_site_...`) from the dashboard. Never pass a secret key (`vp_secret_...`) here — the SDK rejects it.
 - `config.endpoint` (string, optional) - Backend API URL (default: `https://api.veilproof.tech`)
 - `config.debug` (boolean, optional) - Enable debug logging (default: false)
-- `config.disableTelemetry` (boolean, optional) - Disable telemetry sending (default: false)
+- `config.disableTelemetry` (boolean, optional) - Never send raw events; only the measurements needed for a decision leave the browser (default: false)
+- `config.onError` (`'allow'` | `'block'`, optional) - What `action` says when the check itself fails (default: `'allow'`)
 
 ### `VeilProof.getDecision(callback)`
 
@@ -115,19 +131,23 @@ Get a bot detection decision based on collected behavioral data.
 **Result:**
 ```javascript
 {
-  action: 'allow' | 'block', // binary — no 'challenge' tier is implemented anywhere in the product
-  risk_score: 0-100,         // combined risk score; >=50 blocks
-  behavior_score: 0-100,     // VeilProof's behavioral risk signal
-  fingerprint_score: 0-100,  // VeilProof's device/environment risk signal
-  confidence: 0.0-1.0,       // distance of risk_score from the 50-point decision boundary
-  error: undefined // present with action: 'block' if the request itself failed
+  action: 'allow' | 'block',
+  verdict: 'likely_human' | 'likely_bot' | 'inconclusive' | 'unavailable',
+  risk_score: 0-100,                // 50 and above means a bot was detected
+  behavior_score: 0-100 | null,     // null: not enough mouse movement to judge
+  fingerprint_score: 0-100 | null,  // browser and device
+  confidence: 0.0-1.0,
+  mode: 'enforce' | 'monitor',      // monitor: action is always 'allow'
+  error: undefined                  // set only when verdict is 'unavailable'
 }
 ```
 
-`getDecision` fails **closed**: if the request to `/api/predict` errors, times
-out, or the API key/domain is rejected, the callback receives
-`{ action: 'block', risk_score: 100, error: '<reason>' }` rather than an
-uncaught exception.
+If the check itself fails (network, timeout after 8 seconds, rejected key or
+domain), the visitor is not called a bot: the callback receives
+`{ action: 'allow', verdict: 'unavailable', error: '<reason>' }` and there is no
+token, so a server that verifies tokens still decides for itself. Dropped
+connections are retried once. Pass `onError: 'block'` for the strict behaviour
+of versions before 1.2.0.
 
 ### `VeilProof.getToken(callback?)`
 
@@ -148,7 +168,7 @@ const result = await VeilProof.getToken();
 **Result:**
 ```javascript
 {
-  token: 'eyJhbGci...' | null, // null if acquisition failed — fail open in your integration
+  token: 'eyJhbGci...' | null, // null if the check itself failed; see `error`
   decision: { action, risk_score, ... }, // same shape as getDecision's result
   error: undefined // present if the underlying request failed
 }
@@ -182,7 +202,7 @@ Run self-test to verify SDK integration.
 **Result:**
 ```javascript
 {
-  version: '1.1.2',
+  version: '1.2.0',
   tests: [
     { name: 'SDK Initialized', status: 'pass' },
     { name: 'API Key Valid', status: 'pass' },
@@ -206,9 +226,8 @@ Stop all tracking and flush remaining events.
   `console.warn` and suppressed, not propagated.
 - **SSR-safe.** `init()` no-ops with a console warning when `window`/`document`
   are unavailable (Next.js App Router server components, etc).
-- **Fails closed on `/api/predict` errors.** See `getDecision` above — this is
-  a deliberate default for a security product; revisit if a backend outage
-  should not block real users on your integration.
+- **An outage is never reported as a bot.** See `getDecision` above. Your server
+  decides what to do with a missing token.
 
 ## Browser Support
 
@@ -228,6 +247,9 @@ npm run build
 
 # Development mode with watch
 npm run dev
+
+# Run the tests (a stand-in browser, no network)
+npm test
 
 # Prepare for npm publish
 npm run prepublishOnly

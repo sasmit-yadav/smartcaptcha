@@ -10,24 +10,55 @@ const SESSION_KEY = 'sc_session_id';
 const START_KEY = 'sc_session_start';
 const SOURCE_KEY = 'sc_session_source';
 
+// Visitors who block cookies/storage get an exception from sessionStorage.
+// They still deserve a check, so fall back to memory for this page.
+const memory = new Map<string, string>();
+const store = {
+  get(key: string): string | null {
+    try {
+      return sessionStorage.getItem(key) ?? memory.get(key) ?? null;
+    } catch {
+      return memory.get(key) ?? null;
+    }
+  },
+  set(key: string, value: string): void {
+    memory.set(key, value);
+    try {
+      sessionStorage.setItem(key, value);
+    } catch {
+      /* memory copy is enough */
+    }
+  },
+};
+
+/** crypto.randomUUID only exists on https pages and localhost. */
+function newSessionId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = (b[6] & 0x0f) | 0x40;
+  b[8] = (b[8] & 0x3f) | 0x80;
+  const hex = Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 let sessionId: string | null = null;
 let startTime: number | null = null;
 let automationCache: ReturnType<typeof detectAutomation> | null = null;
 
 export function initSession(source: 'demo' | 'client' | 'script-tag' = 'demo'): void {
-  sessionId = sessionStorage.getItem(SESSION_KEY);
+  sessionId = store.get(SESSION_KEY);
   if (!sessionId) {
-    sessionId = crypto.randomUUID();
-    sessionStorage.setItem(SESSION_KEY, sessionId);
+    sessionId = newSessionId();
+    store.set(SESSION_KEY, sessionId);
   }
-  const startTimeStr = sessionStorage.getItem(START_KEY);
+  const startTimeStr = store.get(START_KEY);
   if (!startTimeStr) {
     startTime = Date.now();
-    sessionStorage.setItem(START_KEY, startTime.toString());
+    store.set(START_KEY, startTime.toString());
   } else {
     startTime = parseInt(startTimeStr, 10);
   }
-  sessionStorage.setItem(SOURCE_KEY, source);
+  store.set(SOURCE_KEY, source);
 }
 
 export function getSessionId(): string {
@@ -45,7 +76,7 @@ export function getSessionMeta(): SessionMeta {
     Boolean(navigator.webdriver) || automationCache.webdriverFlag;
 
   // Get source from sessionStorage or use default
-  const sourceStr = sessionStorage.getItem(SOURCE_KEY);
+  const sourceStr = store.get(SOURCE_KEY);
   const source = (sourceStr === 'client' || sourceStr === 'demo' || sourceStr === 'script-tag') ? sourceStr : 'demo';
 
   return {

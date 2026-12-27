@@ -106,7 +106,7 @@ export function computeFeatures(events: TelemetryEvent[], sessionMeta: any): Fea
   const keyEvents = events.filter(e => e.type === 'kd' || e.type === 'ku');
   const scrollEvents = events.filter(e => e.type === 'sc');
   const focusEvents = events.filter(e => e.type === 'fo');
-  const touchEvents = events.filter(e => e.type === 'to');
+  const touchEvents = events.filter(e => e.type === 'tc');
   
   // Basic mouse features
   const velocities = mouseEvents.map(e => e.vel || 0);

@@ -16,6 +16,8 @@
  * environment degrades gracefully in backend soft-enforcement mode.
  */
 
+import { serverNow } from './transport.js';
+
 export interface SignedEnvelope {
   nonce: string;
   timestamp: number;
@@ -162,7 +164,7 @@ export async function signRequest(
   if (!pair || !nonce) return null;
 
   try {
-    const timestamp = Date.now();
+    const timestamp = serverNow();
     const message = new TextEncoder().encode(`${sessionId}.${timestamp}.${nonce}.${bodyString}`);
     const digest = await crypto.subtle.sign(
       { name: 'ECDSA', hash: 'SHA-256' },

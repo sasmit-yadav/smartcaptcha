@@ -83,6 +83,7 @@ function handler(e: MouseEvent): void {
 }
 
 function pointerHandler(e: PointerEvent): void {
+  if (!e.isTrusted) return; // dispatched by a script, not by a person
   // 1) high-rate raw capture (NOT throttled, NOT sent raw over the network —
   //    only mouse, not touch/pen).
   if (e.pointerType === 'mouse') {

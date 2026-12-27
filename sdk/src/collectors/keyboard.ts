@@ -22,6 +22,7 @@ function sanitizeKey(key: string): string {
 }
 
 function onKeyDown(e: KeyboardEvent): void {
+  if (!e.isTrusted) return;
   const now = Date.now();
   const safeKey = sanitizeKey(e.key);
 
@@ -39,6 +40,7 @@ function onKeyDown(e: KeyboardEvent): void {
 }
 
 function onKeyUp(e: KeyboardEvent): void {
+  if (!e.isTrusted) return;
   const now = Date.now();
   const safeKey = sanitizeKey(e.key);
 

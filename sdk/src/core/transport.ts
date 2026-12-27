@@ -15,6 +15,30 @@ const MAX_RETRIES = 3;
 
 let signingExpiresAt = 0;
 let signingRegistration: Promise<boolean> | null = null;
+let clockOffset = 0;
+
+/** Now, by the server's clock. Computers with a wrong clock are common, and
+ * a request signed with the wrong time is rejected as stale. */
+export function serverNow(): number {
+  return Date.now() + clockOffset;
+}
+
+const REQUEST_TIMEOUT_MS = 8000;
+export const TIMEOUT_MESSAGE = 'VeilProof API did not answer in time';
+
+/** fetch() that gives up, so a stalled network never leaves a form hanging. */
+export async function fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) throw new Error(TIMEOUT_MESSAGE);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function initTransport(config: { endpoint: string; apiKey: string; debug?: boolean }): void {
   endpoint = config.endpoint;
@@ -32,13 +56,12 @@ export async function registerSigningKey(
   publicKey: JsonWebKey,
   force = false
 ): Promise<boolean> {
-  const now = Date.now();
-  if (!force && signingExpiresAt > now + 30_000) return true;
+  if (!force && signingExpiresAt > serverNow() + 30_000) return true;
   if (!force && signingRegistration) return signingRegistration;
 
   signingRegistration = (async () => {
     try {
-      const res = await fetch(`${endpoint}/api/signing/register`, {
+      const res = await fetchWithTimeout(`${endpoint}/api/signing/register`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -55,6 +78,7 @@ export async function registerSigningKey(
         return false;
       }
       signingExpiresAt = body.expiresAt;
+      clockOffset = typeof body.serverTime === 'number' ? body.serverTime - Date.now() : 0;
       return true;
     } catch (err) {
       signingExpiresAt = 0;

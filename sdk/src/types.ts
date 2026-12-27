@@ -7,7 +7,14 @@ export interface VeilProofConfig {
   endpoint?: string;
   debug?: boolean;
   source?: 'demo' | 'client' | 'script-tag'; // Source of the session (demo site, customer website, or script-tag auto-init)
-  disableTelemetry?: boolean; // Disable telemetry sending (for lightweight backends)
+  /** Send no raw events at all, only the summary numbers needed for a decision. */
+  disableTelemetry?: boolean;
+  /**
+   * What `action` to report when VeilProof could not check the visitor (network
+   * down, timeout, wrong key). Default 'allow'. Either way `verdict` is
+   * 'unavailable', `error` is set and there is no token.
+   */
+  onError?: 'allow' | 'block';
 }
 
 export interface SessionMeta {
@@ -106,17 +113,25 @@ export interface FingerprintData {
 }
 
 export interface DecisionResult {
-  /** Binary verdict — there is no 'challenge' tier; nothing in the product implements a challenge flow. */
+  /** What to do with the visitor. Always 'allow' while the project is in monitor mode. */
   action: 'allow' | 'block';
+  /**
+   * What was found. 'inconclusive' means there was too little to go on (for
+   * example a touch session): let them in, or ask for one more step such as an
+   * email code. 'unavailable' means the check itself failed; see `error`.
+   */
+  verdict?: 'likely_human' | 'likely_bot' | 'inconclusive' | 'unavailable';
   /** Combined 0-100 risk score (the same number the API calls risk_score). */
   risk_score: number;
-  /** 0-100, VeilProof's behavioral risk signal. */
-  behavior_score: number;
-  /** 0-100, VeilProof's device/environment risk signal. */
-  fingerprint_score: number;
+  /** 0-100, VeilProof's behavioral risk signal. null when it was not judged. */
+  behavior_score: number | null;
+  /** 0-100, VeilProof's device/environment risk signal. null when it was not judged. */
+  fingerprint_score: number | null;
   /** 0-1, how far risk_score sits from the 50-point decision boundary. */
   confidence: number;
   error?: string;
+  /** 'monitor' = report only, never block. Set per project in the dashboard. */
+  mode?: 'enforce' | 'monitor';
   /** Short-lived, single-use token for server-side /api/siteverify redemption. */
   verification_token?: string;
 }

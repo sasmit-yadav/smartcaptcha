@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - Unreleased
+
+### Changed
+- **When the check itself fails, `action` is now `'allow'` with
+  `verdict: 'unavailable'`**, not `'block'` with risk 100. An outage is not
+  evidence about a visitor. There is still no token in that case. Pass
+  `onError: 'block'` to keep the old behaviour.
+- `behavior_score` and `fingerprint_score` can be `null` when that part could
+  not be judged, for example movement on a phone.
+
+### Added
+- `verdict` (`likely_human`, `likely_bot`, `inconclusive`, `unavailable`) and
+  `mode` in results.
+- `data-telemetry="off"` for script-tag installs.
+- Checks on how input arrives: injected clicks, a pointer that jumps, keys
+  released faster than fingers can, whole texts put into several fields at
+  once, and a faked page size.
+- Requests give up after 8 seconds; one dropped connection is retried.
+
+### Fixed
+- `disableTelemetry` still sent raw events. Now it sends none.
+- Visitors with a wrong computer clock were rejected; requests are now signed
+  with the server's time.
+- Visitors who block cookies or storage got an error instead of a check.
+- Touches were counted as zero.
+- `data-veilproof` forms could submit twice, and lost the value of the button
+  that was pressed.
+- A callback that threw was called a second time.
+
 ## [1.1.10] - 2026-07-24
 
 ### Security

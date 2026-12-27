@@ -24,6 +24,7 @@ function handleMouseLeave(e: MouseEvent): void {
 }
 
 function handler(e: MouseEvent): void {
+  if (!e.isTrusted) return; // e.g. the page itself calling button.click()
   const now = Date.now();
   const interval = lastClickT > 0 ? now - lastClickT : null;
   const isDouble = interval !== null && interval < DOUBLE_CLICK_MS;

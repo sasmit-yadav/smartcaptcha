@@ -51,12 +51,16 @@ export function initBuffer(options: { debug?: boolean; disableTelemetry?: boolea
 }
 
 export function push(event: TelemetryEvent): void {
-  events.push(event);
   history.push(event);
   if (history.length > MAX_HISTORY_SIZE) {
     history.splice(0, history.length - MAX_HISTORY_SIZE);
   }
   if (debug && history.length === 1) console.log('[VeilProof] First event captured');
+
+  // With telemetry off nothing is queued, so nothing can ever be sent. The
+  // local history above is still needed to score the session.
+  if (telemetryDisabled) return;
+  events.push(event);
 
   // Auto-flush the send-queue when it's full — does not touch history.
   if (events.length >= MAX_BUFFER_SIZE) {
@@ -78,6 +82,9 @@ export function flush(): void {
 
 export function stopBuffer(): void {
   if (flushTimer) clearInterval(flushTimer);
+  flushTimer = null;
+  window.removeEventListener('beforeunload', flush);
+  window.removeEventListener('pagehide', flush);
   flush(); // Final flush of the send-queue
   history = [];
 }

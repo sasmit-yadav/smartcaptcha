@@ -7,13 +7,11 @@
  *     endpoint: "https://api.veilproof.tech",
  *     debug: true
  *   })
- *
- * Version: 1.0.0
  */
 
 import { initSession, getSessionId, getSessionMeta } from './core/session.js';
 import { initBuffer, push, stopBuffer, getEvents } from './core/buffer.js';
-import { initTransport, sendSessionStart, sendSessionEnd, registerSigningKey } from './core/transport.js';
+import { initTransport, sendSessionStart, sendSessionEnd, registerSigningKey, fetchWithTimeout, TIMEOUT_MESSAGE } from './core/transport.js';
 import { getSigningPublicKey, signRequest } from './core/signing.js';
 import { startMouseTracking, stopMouseTracking } from './collectors/mouse.js';
 import { startClickTracking, stopClickTracking } from './collectors/click.js';
@@ -23,6 +21,7 @@ import { startFocusTracking, stopFocusTracking } from './collectors/focus.js';
 import { startTouchTracking, stopTouchTracking } from './collectors/touch.js';
 import { computeFeatures } from './core/features.js';
 import { isHoneypotTriggered } from './core/honeypot.js';
+import { startInputEvidence, stopInputEvidence, getInputEvidence, pointerWasInjected } from './core/inputEvidence.js';
 import { runAutoInit } from './autoinit.js';
 
 import type {
@@ -80,7 +79,7 @@ function validateConfig(config: VeilProofConfig): { valid: boolean; error?: stri
 // Check for browser environment (SSR safety)
 const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined';
 
-const SDK_VERSION = '1.1.10';
+const SDK_VERSION = '1.2.0';
 const DEFAULT_ENDPOINT = 'https://api.veilproof.tech';
 
 /** Run a collector lifecycle call without letting an internal bug crash the host page (S2.1). */
@@ -94,6 +93,9 @@ function safeCall(name: string, fn: () => void): void {
 let initialized = false;
 let debug = false;
 let initConfig: VeilProofConfig | null = null;
+
+const RETRY_DELAY_MS = 600;
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 async function ensureSigningReady(force = false): Promise<boolean> {
   const sessionId = getSessionId();
@@ -114,7 +116,23 @@ interface VeilProofAPI {
   selfTest(callback: SelfTestCallback): void;
 }
 
-const SSR_DECISION: DecisionResult = { error: 'SSR environment', action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 };
+/**
+ * The result when the visitor could not be checked. This is our failure, not
+ * evidence about them, so by default they are not reported as a bot. There is
+ * no token, so a server that verifies tokens still decides for itself.
+ */
+function unavailable(error: string): DecisionResult {
+  const block = initConfig?.onError === 'block';
+  return {
+    action: block ? 'block' : 'allow',
+    verdict: 'unavailable',
+    risk_score: block ? 100 : 0,
+    behavior_score: null,
+    fingerprint_score: null,
+    confidence: 0,
+    error,
+  };
+}
 
 // No-op version for SSR/Node environments
 const VeilProofSSR: VeilProofAPI = {
@@ -122,9 +140,9 @@ const VeilProofSSR: VeilProofAPI = {
   destroy: () => {},
   getSessionId: () => '',
   getSessionMeta: () => ({ sessionId: '', startTime: 0, userAgent: '', platform: '', webdriverFlag: false, hasTouch: false }),
-  getDecision: (callback: DecisionCallback) => callback(SSR_DECISION),
+  getDecision: (callback: DecisionCallback) => callback(unavailable('SSR environment')),
   getToken: ((callback?: TokenCallback) => {
-    const result: TokenResult = { token: null, decision: SSR_DECISION, error: 'SSR environment' };
+    const result: TokenResult = { token: null, decision: unavailable('SSR environment'), error: 'SSR environment' };
     if (callback) { callback(result); return; }
     return Promise.resolve(result);
   }) as { (callback: TokenCallback): void; (): Promise<TokenResult> },
@@ -150,7 +168,7 @@ const VeilProof: VeilProofAPI = {
     // Validate configuration
     const validation = validateConfig(config);
     if (!validation.valid) {
-      const errorMsg = `[VeilProof] Configuration error: ${validation.error}. Get an API key at https://veilproof.com/dashboard`;
+      const errorMsg = `[VeilProof] Configuration error: ${validation.error}. Get an API key at https://veilproof.tech/dashboard`;
       if (debug) {
         throw new Error(errorMsg);
       } else {
@@ -184,6 +202,7 @@ const VeilProof: VeilProofAPI = {
     safeCall('startKeyboardTracking', () => startKeyboardTracking(push));
     safeCall('startScrollTracking', () => startScrollTracking(push));
     safeCall('startFocusTracking', () => startFocusTracking(push));
+    safeCall('startInputEvidence', startInputEvidence);
 
     // Touch only on touch devices
     if ('ontouchstart' in window) {
@@ -221,8 +240,11 @@ const VeilProof: VeilProofAPI = {
     safeCall('stopScrollTracking', stopScrollTracking);
     safeCall('stopFocusTracking', stopFocusTracking);
     safeCall('stopTouchTracking', stopTouchTracking);
+    safeCall('stopInputEvidence', stopInputEvidence);
     safeCall('stopBuffer', stopBuffer);
-    safeCall('sendSessionEnd', () => { sendSessionEnd(); });
+    if (!initConfig?.disableTelemetry) {
+      safeCall('sendSessionEnd', () => { sendSessionEnd(); });
+    }
     initialized = false;
     if (debug) console.log('[VeilProof] Destroyed');
   },
@@ -235,14 +257,22 @@ const VeilProof: VeilProofAPI = {
   /**
    * Get bot detection decision for current session
    */
-  getDecision(callback: DecisionCallback): void {
+  getDecision(onResult: DecisionCallback): void {
     if (!isBrowser) {
-      VeilProofSSR.getDecision(callback);
+      VeilProofSSR.getDecision(onResult);
       return;
     }
 
+    // Exactly one result per call, even if the caller's own callback throws.
+    let delivered = false;
+    const callback: DecisionCallback = (result) => {
+      if (delivered) return;
+      delivered = true;
+      onResult(result);
+    };
+
     if (!initialized) {
-      callback({ error: 'VeilProof not initialized. Call init() first.', action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 });
+      callback(unavailable('VeilProof not initialized. Call init() first.'));
       return;
     }
 
@@ -277,14 +307,19 @@ const VeilProof: VeilProofAPI = {
         has_touch: sessionMeta.hasTouch || false,
         platform: sessionMeta.platform || 'unknown',
         automation_score: sessionMeta.automationScore || 0,
-        automation_signals: sessionMeta.automationSignals || [],
+        automation_signals: [...(sessionMeta.automationSignals || [])],
       };
+      if (pointerWasInjected()) {
+        fingerprint.automation_score = Math.max(fingerprint.automation_score, 95);
+        fingerprint.automation_signals.push('input_not_from_device');
+      }
 
       const requestBody = {
         sdkVersion: SDK_VERSION,
         // Required for session-bound request-signature verification.
         sessionId: getSessionId(),
         ...features,
+        ...getInputEvidence(),
         ...fingerprint,
         // Honeypot (strategy step 7): true if a bot filled the hidden trap
         // field auto-init injects into data-veilproof forms. Decisive bot
@@ -303,7 +338,7 @@ const VeilProof: VeilProofAPI = {
       const apiKey = initConfig?.apiKey || '';
       
       if (!apiKey) {
-        callback({ error: 'API key not provided', action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 });
+        callback(unavailable('API key not provided'));
         return;
       }
 
@@ -311,8 +346,7 @@ const VeilProof: VeilProofAPI = {
 
       // Request signing (strategy step 3): await public-key registration,
       // then sign the exact outgoing body with the non-exportable private key.
-      // If the backend restarted or the registration expired, a signature
-      // failure triggers one forced re-registration + retry.
+      // A failure that is likely to be temporary gets exactly one retry.
       const sendPrediction = async (attempt = 0): Promise<void> => {
         const signingReady = await ensureSigningReady(attempt > 0);
         const envelope = signingReady
@@ -330,11 +364,20 @@ const VeilProof: VeilProofAPI = {
           console.warn('[VeilProof] Sending unsigned predict request (signing registration / Web Crypto unavailable)');
         }
 
-        const response = await fetch(`${endpoint}/api/predict`, {
-          method: 'POST',
-          headers,
-          body: bodyString,
-        });
+        let response: Response;
+        try {
+          response = await fetchWithTimeout(`${endpoint}/api/predict`, {
+            method: 'POST',
+            headers,
+            body: bodyString,
+          });
+        } catch (err) {
+          // A dropped connection gets one more try; a timeout has already
+          // kept the visitor waiting long enough.
+          if (attempt > 0 || (err as Error).message === TIMEOUT_MESSAGE) throw err;
+          await pause(RETRY_DELAY_MS);
+          return sendPrediction(1);
+        }
         const body = await response.json().catch(() => ({}));
 
         if (!response.ok) {
@@ -345,15 +388,10 @@ const VeilProof: VeilProofAPI = {
             body?.error ||
             `Request failed with status ${response.status}`;
           const messageText = typeof message === 'string' ? message : JSON.stringify(message);
-          if (
-            response.status === 401 &&
-            envelope &&
-            attempt === 0 &&
-            (messageText.includes('signature verification failed') ||
-              messageText.includes('no_session_key') ||
-              messageText.includes('no active session key') ||
-              (typeof detail === 'object' && detail?.error_code === 'no_session_key'))
-          ) {
+          // 401: our signing key is unknown or expired there, or never arrived.
+          // 502-504: the server is restarting. Both usually work a moment later.
+          if (attempt === 0 && (response.status === 401 || response.status >= 502)) {
+            if (response.status !== 401) await pause(RETRY_DELAY_MS);
             await sendPrediction(1);
             return;
           }
@@ -361,7 +399,7 @@ const VeilProof: VeilProofAPI = {
           // not a DecisionResult — never pass it through as-is (previously
           // caused a downstream crash when callers read result.action).
           if (debug) console.warn('[VeilProof] Prediction request failed:', messageText);
-          callback({ error: messageText, action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 });
+          callback(unavailable(messageText));
           return;
         }
 
@@ -373,12 +411,12 @@ const VeilProof: VeilProofAPI = {
 
       void sendPrediction().catch(error => {
         console.error('[VeilProof] Prediction error:', error);
-        callback({ error: (error as Error).message, action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 });
+        callback(unavailable((error as Error).message));
       });
 
     } catch (error) {
       console.error('[VeilProof] getDecision error:', error);
-      callback({ error: (error as Error).message, action: 'block', risk_score: 100, behavior_score: 100, fingerprint_score: 100, confidence: 0 });
+      callback(unavailable((error as Error).message));
     }
   },
 

@@ -48,7 +48,11 @@ function probeWebdriverSpoof(): string | null {
   try {
     const value = (navigator as Navigator & { webdriver?: boolean }).webdriver;
     // Real Chromium always exposes a boolean. Stealth kits return undefined.
-    if (value === undefined) return 'webdriver_undefined';
+    // Browsers from before 2021 may genuinely lack the property, so only a
+    // modern engine without it counts as tampering.
+    if (value === undefined && typeof (Array.prototype as { at?: unknown }).at === 'function') {
+      return 'webdriver_undefined';
+    }
 
     const own = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
     if (own && typeof own.get === 'function' && !isNativeFunction(own.get)) {
@@ -227,7 +231,9 @@ function probeEnvironmentCoherence(): { signals: string[]; score: number } {
       if (dbg) {
         const renderer = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
         if (/swiftshader|llvmpipe|virtualbox|microsoft basic render/i.test(renderer)) {
-          bumpStrong('coherence_webgl_software', 55);
+          // Remote desktops, virtual machines and old laptops render in
+          // software too, so on its own this stays below the block line.
+          bumpSoft('coherence_webgl_software', 35);
         }
       }
     }
@@ -270,6 +276,24 @@ function probeEnvironmentCoherence(): { signals: string[]; score: number } {
       (screen.width === 0 && screen.height === 0)
     ) {
       bumpSoft('coherence_zero_outer_viewport', 30);
+    }
+  } catch {
+    /* ignore */
+  }
+
+  // Automation tools fake the page size without touching the real window, which
+  // leaves a window that fills the whole screen, has no frame or toolbar, and
+  // yet starts some way in from the screen's corner. Real fullscreen starts
+  // exactly at the corner. Brave blurs these numbers on purpose, so skip it.
+  try {
+    const s = screen as Screen & { availLeft?: number; availTop?: number };
+    const fillsScreen =
+      window.outerWidth === s.width && window.outerHeight === s.height &&
+      window.innerWidth === s.width && window.innerHeight === s.height;
+    const inset = Math.min(window.screenX - (s.availLeft || 0), window.screenY - (s.availTop || 0));
+    if (fillsScreen && inset > 8 && window.top === window.self && !('brave' in navigator) &&
+        (navigator.maxTouchPoints || 0) === 0) {
+      bumpSoft('coherence_emulated_window', 40);
     }
   } catch {
     /* ignore */

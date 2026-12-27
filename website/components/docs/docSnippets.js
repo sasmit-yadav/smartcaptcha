@@ -7,7 +7,7 @@
 // when you read a normal form POST, use "veilproof-token".
 
 // Change this only after that version is on npm: every snippet uses it.
-export const SDK_VERSION = '1.1.10';
+export const SDK_VERSION = '1.2.0';
 export const CDN_URL = `https://cdn.jsdelivr.net/npm/veilproof@${SDK_VERSION}/dist/veilproof.min.js`;
 export const API_HOST = 'https://api.veilproof.tech';
 

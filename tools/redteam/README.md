@@ -20,6 +20,28 @@ Advanced stacks (Camoufox / rebrowser) are **known hard** — CI records their
 outcome as an artifact so false-negatives are visible, but does not fail the
 pipeline unless `REDTEAM_REQUIRE_ADVANCED_BLOCK=1`.
 
+## Local bench — count what is blocked, on your own machine
+
+Runs the backend and the SDK from this checkout with a demo key. No database, no
+real project, nothing leaves the machine.
+
+```bash
+cd sdk && npm run build && cd ..
+python tools/redteam/local/serve.py              # terminal A
+
+node tools/redteam/local/bots.mjs msedge         # terminal B: fill, clicktype, imitator
+python tools/redteam/local/camoufox_bot.py 5     # optional: stealth Firefox
+node tools/redteam/local/report.mjs              # the table
+node tools/redteam/local/report.mjs --site       # also refresh the numbers on the website
+```
+
+Results collect in `tools/redteam/out/local_runs.jsonl`; delete it for a clean
+count. Run the bench again before every release: a browser update can switch a
+signal off (Edge 159 fixed the bug behind `input_not_from_device`). The website
+also lists `tuned`, a bot written with knowledge of our checks that often gets
+past them. Its code is kept out of this public repository, in the git-ignored
+`tools/redteam/out/private_bots.mjs`.
+
 ## P2.1 — collect labeled bots
 
 ```bash

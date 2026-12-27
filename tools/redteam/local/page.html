@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Contact</title>
+<style>
+  body { font: 15px sans-serif; margin: 0; height: 1200px }
+  form { position: absolute; left: 90px; top: 80px; width: 440px; height: 330px }
+  label { display: block; height: 78px }
+  input, textarea { display: block; box-sizing: border-box; width: 440px; height: 40px; margin-top: 4px; padding: 8px; font: inherit; resize: none }
+  button { position: absolute; right: 0; bottom: 20px; width: 150px; height: 44px }
+</style>
+<form id="form">
+  <label>Name<input id="name" autocomplete="off"></label>
+  <label>Email<input id="email" autocomplete="off"></label>
+  <label>Message<textarea id="message"></textarea></label>
+  <button id="send" type="button">Send</button>
+</form>
+<script src="/sdk.js"></script>
+<script>
+  // TRACE is what the website replays: the pointer path relative to the form,
+  // clicks, and how many characters each field held at a given moment.
+  const box = form.getBoundingClientRect(), t0 = performance.now();
+  const at = () => Math.round(performance.now() - t0);
+  const xy = (e) => [Math.round(e.clientX - box.left), Math.round(e.clientY - box.top)];
+  window.TRACE = [];
+  addEventListener('pointermove', (e) => TRACE.push(['m', at(), ...xy(e)]), true);
+  addEventListener('pointerdown', (e) => TRACE.push(['c', at(), ...xy(e)]), true);
+  addEventListener('input', (e) => TRACE.push(['t', at(), e.target.id, e.target.value.length]), true);
+
+  const VP = VeilProof.default || VeilProof;
+  VP.init({ apiKey: 'demo-key', endpoint: 'http://127.0.0.1:8102', disableTelemetry: true });
+  send.onclick = () => VP.getDecision((r) => { window.RESULT = { ...r, verification_token: undefined }; });
+  window.READY = true;
+</script>

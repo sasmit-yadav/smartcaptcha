@@ -27,10 +27,9 @@ jobs:
         working-directory: ./sdk
         run: npm run build
       
-      - name: Run tests (when available)
+      - name: Run tests
         working-directory: ./sdk
-        run: npm test || echo "Tests not yet implemented"
-        continue-on-error: true
+        run: npm test
       
       - name: Publish to npm
         working-directory: ./sdk

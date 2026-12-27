@@ -11,7 +11,9 @@ on:
       - "sdk-backend/models/risk_engine.py"
       - "sdk-backend/models/inference.py"
       - "sdk-backend/api/routes/predict.py"
-      - "sdk/src/core/automation.ts"
+      - "sdk-backend/models/decision_policy.py"
+      - "sdk/src/**"
+      - "sdk/test/**"
       - "tools/redteam/**"
       - ".github/workflows/redteam-ci.yml"
   pull_request:
@@ -20,7 +22,9 @@ on:
       - "sdk-backend/models/risk_engine.py"
       - "sdk-backend/models/inference.py"
       - "sdk-backend/api/routes/predict.py"
-      - "sdk/src/core/automation.ts"
+      - "sdk-backend/models/decision_policy.py"
+      - "sdk/src/**"
+      - "sdk/test/**"
       - "tools/redteam/**"
       - ".github/workflows/redteam-ci.yml"
   workflow_dispatch:
@@ -49,6 +53,7 @@ jobs:
             tests/test_request_signing.py \
             tests/test_stealth_fingerprint.py \
             tests/test_signed_predict_route.py \
+            tests/test_human_safety.py \
             -q --tb=short
 
   sdk-automation-build:
@@ -64,6 +69,7 @@ jobs:
         run: |
           npm ci || npm install
           npm run build
+          npm test
 
   live-probes:
     name: Live forge + JS stealth (optional secrets)

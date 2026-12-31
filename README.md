@@ -1,6 +1,6 @@
 # VeilProof
 
-**Bot protection that never asks people to solve a puzzle.** VeilProof looks at how a visitor moves, types and scrolls, then tells your server whether to allow or block the request.
+**Bot protection that never asks people to solve a puzzle.** VeilProof looks at how a visitor moves, types and scrolls, then tells your server whether to allow or block the requestt.
 
 [Website](https://veilproof.tech) · [Live demo](https://veilproof.tech/demo) · [npm](https://www.npmjs.com/package/veilproof) · [SDK guide](sdk/README.md)
 
